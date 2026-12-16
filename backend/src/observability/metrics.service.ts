@@ -135,6 +135,20 @@ export class MetricsService {
     registers: [this.registry],
   });
 
+  // ---- Telegram ----
+  readonly telegramMessages = new Counter({
+    name: 'envmon_telegram_messages_total',
+    help: 'Mensagens enviadas ao Telegram por tipo e resultado (ok, error, suppressed)',
+    labelNames: ['kind', 'result'] as const,
+    registers: [this.registry],
+  });
+  readonly telegramCommands = new Counter({
+    name: 'envmon_telegram_commands_total',
+    help: 'Comandos recebidos pelo bot',
+    labelNames: ['command'] as const,
+    registers: [this.registry],
+  });
+
   constructor() {
     // CPU, memória, event loop lag e GC do processo Node
     collectDefaultMetrics({ register: this.registry, prefix: 'envmon_backend_' });

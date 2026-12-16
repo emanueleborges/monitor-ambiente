@@ -1,0 +1,283 @@
+import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { AssistantService } from '../assistant/assistant.service';
+import { config } from '../config';
+import { MetricsService } from '../observability/metrics.service';
+import { StorageService } from '../storage/storage.service';
+import { Alert } from '../storage/types';
+
+/** Escapa texto para o modo HTML do Telegram. */
+export const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const HELP = [
+  '<b>EnvMon AI</b>, comandos:',
+  '/status: leituras atuais de todos os sensores',
+  '/incidentes: últimos incidentes',
+  '/pergunte &lt;texto&gt;: pergunta ao assistente (ex.: /pergunte por que deu o último alerta?)',
+  'Ou mande a pergunta direto, sem comando.',
+].join('\n');
+
+/**
+ * Notificações e comandos pelo Telegram.
+ *  - Incidente aberto pela IA -> mensagem; ~45 s depois, a explicação do assistente como resposta.
+ *  - Incidente encerrado -> resposta "voltou ao normal" na mesma conversa.
+ *  - Alertas do Prometheus (via Alertmanager) -> mensagem.
+ *  - Comandos /status, /incidentes, /pergunte, aceitos só do chat configurado.
+ */
+@Injectable()
+export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly log = new Logger(TelegramService.name);
+  private readonly messageByAlert = new Map<number, number>(); // id do incidente -> id da mensagem
+  private readonly lastOpenNotice = new Map<string, number>(); // sensor -> último aviso (anti-spam)
+  private polling = false;
+  private pollAbort?: AbortController;
+  private offset = 0;
+
+  constructor(
+    private readonly storage: StorageService,
+    private readonly assistant: AssistantService,
+    private readonly metrics: MetricsService,
+  ) {}
+
+  get enabled() {
+    return Boolean(config.telegramBotToken && config.telegramChatId);
+  }
+
+  onApplicationBootstrap() {
+    if (!this.enabled) {
+      this.log.log('Telegram desligado (defina TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID; veja scripts/setup-telegram.sh)');
+      return;
+    }
+    this.log.log('Telegram ligado');
+    if (config.telegramCommands) this.pollLoop().catch(() => {});
+  }
+
+  onModuleDestroy() {
+    this.polling = false;
+    this.pollAbort?.abort();
+  }
+
+  // ---------------------------------------------------------------- envio
+
+  private async call<T = any>(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    const url = `${config.telegramApiUrl}/bot${config.telegramBotToken}/${method}`;
+    for (let attempt = 1; ; attempt++) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: signal ?? AbortSignal.timeout(15_000),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: T; description?: string; parameters?: { retry_after?: number } };
+      if (data.ok) return data.result as T;
+      // Limite do Telegram: ele diz quanto esperar.
+      if (res.status === 429 && attempt < 3) {
+        await new Promise((r) => setTimeout(r, ((data.parameters?.retry_after ?? 2) + 1) * 1000));
+        continue;
+      }
+      throw new Error(`Telegram ${method}: ${res.status} ${data.description ?? ''}`.trim());
+    }
+  }
+
+  /** Envia uma mensagem. Nunca lança erro: notificação falhar não pode derrubar a ingestão. */
+  async send(kind: string, text: string, replyTo?: number): Promise<number | null> {
+    if (!this.enabled) return null;
+    try {
+      const msg = await this.call<{ message_id: number }>('sendMessage', {
+        chat_id: config.telegramChatId,
+        text: text.slice(0, 4000),
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
+      });
+      this.metrics.telegramMessages.inc({ kind, result: 'ok' });
+      return msg.message_id;
+    } catch (e) {
+      this.metrics.telegramMessages.inc({ kind, result: 'error' });
+      this.log.warn(`falha ao enviar (${kind}): ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  // ---------------------------------------------------------------- incidentes da IA
+
+  /** Chamado pela ingestão MQTT quando um incidente abre ou fecha. */
+  onAlertChange(alert: Alert, change: 'opened' | 'closed') {
+    if (!this.enabled) return;
+    if (change === 'opened') this.notifyOpened(alert).catch(() => {});
+    else this.notifyClosed(alert).catch(() => {});
+  }
+
+  private async notifyOpened(alert: Alert) {
+    // Anti-spam: no máximo um aviso de abertura por sensor a cada TELEGRAM_COOLDOWN_MIN.
+    const last = this.lastOpenNotice.get(alert.deviceId) ?? 0;
+    if (Date.now() - last < config.telegramCooldownMs) {
+      this.metrics.telegramMessages.inc({ kind: 'incident_opened', result: 'suppressed' });
+      return;
+    }
+    this.lastOpenNotice.set(alert.deviceId, Date.now());
+
+    const r = this.storage.devices().find((d) => d.id === alert.deviceId)?.latest;
+    const isSensor = alert.source === 'sensor';
+    const lines = [
+      `${isSensor ? '🛠️' : '⚠️'} <b>${isSensor ? 'Falha de sensor' : 'Anomalia'} em ${esc(alert.deviceId)}</b>`,
+      esc(alert.reason ?? 'padrão fora do normal'),
+    ];
+    if (r) lines.push(`🌡️ ${fmt(r.temperature)} °C · 💧 ${fmt(r.humidity, 0)} % · 🧭 ${fmt(r.pressure)} hPa`);
+    lines.push(`🕒 ${time(alert.startTs)}${config.dashboardUrl ? ` · <a href="${esc(config.dashboardUrl)}">abrir painel</a>` : ''}`);
+    const messageId = await this.send('incident_opened', lines.join('\n'));
+    if (messageId == null) return;
+    this.messageByAlert.set(alert.id, messageId);
+    if (this.messageByAlert.size > 200) this.messageByAlert.delete(this.messageByAlert.keys().next().value!);
+
+    // A explicação do assistente vem depois, quando já há dados "durante" o incidente para comparar.
+    if (config.telegramExplain && this.assistant.enabled && !isSensor) {
+      setTimeout(() => this.explain(alert, messageId).catch(() => {}), config.telegramExplainDelayMs);
+    }
+  }
+
+  private async explain(alert: Alert, replyTo: number, attempt = 1) {
+    const q = `Explique o incidente que começou às ${time(alert.startTs)} (${alert.reason ?? 'anomalia'}): o que mudou e qual a causa provável?`;
+    const result = await this.askAssistant(alert.deviceId, q);
+    if (result.busy && attempt < 3) {
+      setTimeout(() => this.explain(alert, replyTo, attempt + 1).catch(() => {}), 30_000);
+      return;
+    }
+    if (result.text) await this.send('incident_explained', `🤖 ${esc(result.text)}`, replyTo);
+  }
+
+  private async notifyClosed(alert: Alert) {
+    const replyTo = this.messageByAlert.get(alert.id);
+    if (replyTo == null) return; // não avisamos a abertura (anti-spam): não avisa o fim
+    this.messageByAlert.delete(alert.id);
+    const dur = alert.endTs ? duration(alert.endTs - alert.startTs) : '';
+    await this.send('incident_closed', `✅ <b>${esc(alert.deviceId)}</b> voltou ao normal${dur ? ` depois de ${dur}` : ''}.`, replyTo);
+  }
+
+  // ---------------------------------------------------------------- alertas do Prometheus
+
+  /** Webhook do Alertmanager (formato v4). */
+  async onAlertmanager(payload: any) {
+    const alerts: any[] = Array.isArray(payload?.alerts) ? payload.alerts.slice(0, 10) : [];
+    for (const a of alerts) {
+      const firing = a.status === 'firing';
+      const sev = String(a.labels?.severity ?? 'warning');
+      const icon = !firing ? '✅' : sev === 'critical' ? '🔥' : '🟠';
+      const title = a.annotations?.summary ?? a.labels?.alertname ?? 'alerta';
+      const lines = [
+        `${icon} <b>${firing ? 'Alerta' : 'Resolvido'}: ${esc(a.labels?.alertname ?? '')}</b>`,
+        esc(title),
+      ];
+      if (firing && a.startsAt) lines.push(`🕒 desde ${time(Date.parse(a.startsAt))} · severidade ${esc(sev)}`);
+      await this.send(firing ? 'prometheus_firing' : 'prometheus_resolved', lines.join('\n'));
+    }
+    return { received: alerts.length };
+  }
+
+  // ---------------------------------------------------------------- comandos
+
+  private async pollLoop() {
+    this.polling = true;
+    let backoff = 1000;
+    while (this.polling) {
+      try {
+        this.pollAbort = new AbortController();
+        const updates = await this.call<any[]>(
+          'getUpdates',
+          { offset: this.offset, timeout: 30, allowed_updates: ['message'] },
+          AbortSignal.any([this.pollAbort.signal, AbortSignal.timeout(40_000)]),
+        );
+        backoff = 1000;
+        for (const u of updates) {
+          this.offset = Math.max(this.offset, u.update_id + 1);
+          if (u.message) await this.handleMessage(u.message).catch((e) => this.log.warn(`comando falhou: ${e.message}`));
+        }
+      } catch (e) {
+        if (!this.polling) break;
+        this.log.debug(`getUpdates: ${(e as Error).message}`);
+        await new Promise((r) => setTimeout(r, backoff));
+        backoff = Math.min(backoff * 2, 60_000);
+      }
+    }
+  }
+
+  private async handleMessage(msg: any) {
+    const chatId = String(msg.chat?.id ?? '');
+    const text = String(msg.text ?? '').trim();
+    if (!text) return;
+    // Segurança: só o chat configurado controla o bot. Qualquer outro recebe uma recusa e o id dele,
+    // para ficar fácil configurar um grupo novo de propósito.
+    if (chatId !== String(config.telegramChatId)) {
+      this.metrics.telegramCommands.inc({ command: 'unauthorized' });
+      this.log.warn(`mensagem de chat não autorizado ${chatId}`);
+      await this.call('sendMessage', { chat_id: chatId, text: `Este bot é privado. (chat id: ${chatId})` }).catch(() => {});
+      return;
+    }
+
+    const [rawCmd, ...rest] = text.split(/\s+/);
+    const cmd = rawCmd.startsWith('/') ? rawCmd.split('@')[0].toLowerCase() : null;
+    const arg = cmd ? rest.join(' ') : text;
+    this.metrics.telegramCommands.inc({ command: cmd ?? 'pergunta' });
+
+    if (cmd === '/start' || cmd === '/ajuda' || cmd === '/help') return void this.send('command', HELP);
+    if (cmd === '/status') return void this.send('command', this.statusText());
+    if (cmd === '/incidentes') return void this.send('command', this.alertsText());
+    if (cmd === '/pergunte' || cmd === null) {
+      if (!arg) return void this.send('command', 'Escreva a pergunta depois do comando. Ex.: /pergunte está tudo normal?');
+      const devices = this.storage.devices();
+      // "/pergunte quarto: ..." escolhe o sensor; senão usa o primeiro (ou o que estiver em alerta).
+      const named = devices.find((d) => arg.toLowerCase().startsWith(`${d.id.toLowerCase()}:`));
+      const device = named ?? devices.find((d) => d.openAlert) ?? devices[0];
+      if (!device) return void this.send('command', 'Nenhum sensor cadastrado ainda.');
+      const question = named ? arg.slice(device.id.length + 1).trim() : arg;
+      await this.call('sendChatAction', { chat_id: config.telegramChatId, action: 'typing' }).catch(() => {});
+      const r = await this.askAssistant(device.id, question.slice(0, 300));
+      return void this.send('command', r.text ? `🤖 <b>${esc(device.id)}</b>: ${esc(r.text)}` : `⚠️ ${esc(r.error ?? 'sem resposta')}`, msg.message_id);
+    }
+    await this.send('command', `Não conheço o comando ${esc(cmd)}.\n\n${HELP}`);
+  }
+
+  private statusText(): string {
+    const devices = this.storage.devices();
+    if (!devices.length) return 'Nenhum sensor cadastrado ainda.';
+    return devices
+      .map((d) => {
+        const head = `${d.status === 'online' ? '🟢' : '⚪'} <b>${esc(d.id)}</b>${d.openAlert ? ` ⚠️ ${esc(d.openAlert.reason ?? 'em alerta')}` : ''}`;
+        const r = d.latest;
+        return r ? `${head}\n🌡️ ${fmt(r.temperature)} °C · 💧 ${fmt(r.humidity, 0)} % · 🧭 ${fmt(r.pressure)} hPa` : head;
+      })
+      .join('\n\n');
+  }
+
+  private alertsText(): string {
+    const list = this.storage.alerts(null, 8);
+    if (!list.length) return 'Nenhum incidente registrado. ✅';
+    return '<b>Últimos incidentes</b>\n' + list
+      .map((a) => `${a.endTs ? '✅' : '⚠️'} ${time(a.startTs)} · ${esc(a.deviceId)}: ${esc(a.reason ?? 'anomalia')}${a.endTs ? ` (${duration(a.endTs - a.startTs)})` : ' (em andamento)'}`)
+      .join('\n');
+  }
+
+  /** Usa o mesmo assistente do painel, juntando o texto em vez de mandar em streaming. */
+  private async askAssistant(deviceId: string, question: string): Promise<{ text?: string; error?: string; busy?: boolean }> {
+    if (!this.assistant.enabled) return { error: 'O assistente está desligado no Pi.' };
+    let text = '';
+    const ctrl = new AbortController();
+    for await (const ev of this.assistant.ask(deviceId, question, ctrl.signal)) {
+      if (ev.type === 'token') text += ev.text;
+      if (ev.type === 'error') return { error: ev.message, busy: ev.message.includes('outra pergunta') };
+    }
+    return { text: text.trim() };
+  }
+}
+
+const numFmt = new Map<number, Intl.NumberFormat>();
+function fmt(v: number, d = 1) {
+  if (!numFmt.has(d)) numFmt.set(d, new Intl.NumberFormat('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d }));
+  return numFmt.get(d)!.format(v);
+}
+function time(ts: number) {
+  return new Intl.DateTimeFormat('pt-BR', { timeZone: config.timeZone, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(ts);
+}
+function duration(ms: number) {
+  const m = Math.round(ms / 60000);
+  return m < 1 ? `${Math.max(1, Math.round(ms / 1000))} s` : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}

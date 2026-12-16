@@ -89,3 +89,11 @@ groups:
         labels: { severity: info }
         annotations:
           summary: "O modelo está gerando raciocínio escondido, o que deixa as respostas lentas"
+
+  - name: notificacoes
+    rules:
+      - alert: TelegramFalhando
+        expr: increase(envmon_telegram_messages_total{result="error"}[15m]) > 2
+        labels: { severity: warning }
+        annotations:
+          summary: "Mensagens para o Telegram estão falhando (token revogado ou Pi sem internet?)"

@@ -41,6 +41,9 @@ services:
       ASSISTANT_KEEP_ALIVE: ${ASSISTANT_KEEP_ALIVE:--1}
       ASSISTANT_NUM_CTX: ${ASSISTANT_NUM_CTX:-2048}
       ASSISTANT_NUM_PREDICT: ${ASSISTANT_NUM_PREDICT:-220}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}     # vazio = Telegram desligado (scripts/setup-telegram.sh)
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      DASHBOARD_URL: ${DASHBOARD_URL:-}
     volumes:
       - backend-data:/data
     depends_on: [mosquitto]
@@ -85,7 +88,21 @@ services:
     volumes:
       - ./observability/prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
-    depends_on: [backend, inference]
+    depends_on: [backend, inference, alertmanager]
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    profiles: [observability]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports:
+      - "9093:9093"                        # silenciar alertas: http://<ip-do-pi>:9093
+    volumes:
+      - ./observability/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    depends_on: [backend]
 
   grafana:
     image: grafana/grafana:13.3.0
@@ -113,3 +130,4 @@ volumes:
   prometheus-data:
   grafana-data:
   ollama-data:
+  alertmanager-data:

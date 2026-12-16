@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import mqtt, { MqttClient } from 'mqtt';
 import { config } from '../config';
+import { TelegramService } from '../notify/telegram.service';
 import { MetricsService } from '../observability/metrics.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { StorageService } from '../storage/storage.service';
@@ -24,6 +25,7 @@ export class MqttIngestService implements OnModuleInit, OnModuleDestroy {
     private readonly storage: StorageService,
     private readonly realtime: RealtimeGateway,
     private readonly metrics: MetricsService,
+    private readonly telegram: TelegramService,
   ) {}
 
   onModuleInit() {
@@ -91,6 +93,7 @@ export class MqttIngestService implements OnModuleInit, OnModuleDestroy {
         this.realtime.emit('score', score);
         if (change) {
           this.realtime.emit('alert', { ...change.alert, change: change.change });
+          this.telegram.onAlertChange(change.alert, change.change);
           if (change.change === 'opened') {
             this.metrics.alertsOpened.inc({ device: deviceId, source: score.source ?? 'model' });
             this.log.warn(`[${deviceId}] alerta: ${score.reason}`);

@@ -22,8 +22,9 @@ SRC="$TMP/env-monitor-ai"
 [ -f "$DIR/.env" ] && cp "$DIR/.env" "$SRC/.env"
 [ -f "$DIR/ml/models/meta.json" ] && grep -q '"source": "csv:' "$DIR/ml/models/meta.json" && cp "$DIR"/ml/models/* "$SRC/ml/models/"
 [ -f "$DIR/firmware/include/config.h" ] && cp "$DIR/firmware/include/config.h" "$SRC/firmware/include/config.h"
+[ -f "$DIR/LICENSE" ] && ! grep -q '\[SEU NOME\]' "$DIR/LICENSE" && cp "$DIR/LICENSE" "$SRC/LICENSE"
 
-rsync -a --delete --exclude node_modules --exclude dist "$SRC/" "$DIR/"
+rsync -a --delete --exclude .git --exclude node_modules --exclude dist --exclude "audit-assistant-*.txt" "$SRC/" "$DIR/"
 rm -rf "$TMP"
 
 if [ -f "$DIR/.env" ] && ! grep -q '^ASSISTANT_MODEL=' "$DIR/.env"; then

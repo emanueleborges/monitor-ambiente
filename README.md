@@ -99,6 +99,31 @@ O script verifica o Pi (temperatura, desaceleração por calor ou fonte fraca, R
 
 O relatório termina com um diagnóstico (ex.: "CALOR: a CPU já foi desacelerada", "RACIOCÍNIO ESCONDIDO", "GARGALO: escrever a resposta") e é salvo em `audit-assistant-<data>.txt`. O painel também mostra essa divisão embaixo de cada resposta, e o Grafana tem uma seção do assistente com alertas de lentidão e de recarga do modelo.
 
+## Notificações no Telegram
+
+- **Incidente aberto:** mensagem com o motivo, as leituras e o link do painel. Uns 45 s depois, a **explicação do assistente** chega como resposta na mesma conversa.
+- **Incidente encerrado:** "voltou ao normal depois de X min", também como resposta.
+- **Alertas do sistema** (Prometheus → Alertmanager): sensor silencioso, broker fora do ar, IA parada, API lenta...
+- **Comandos:** `/status`, `/incidentes`, `/pergunte <texto>` (ou a pergunta direto, sem comando; `/pergunte quarto: ...` escolhe o sensor).
+- **Anti-spam:** no máximo um aviso de incidente por sensor a cada 10 min (`TELEGRAM_COOLDOWN_MIN`).
+- **Privado:** o bot só obedece ao chat configurado; qualquer outro recebe uma recusa.
+
+### Ativar
+
+```bash
+bash scripts/setup-telegram.sh
+```
+
+O script ensina a criar o bot no @BotFather, valida o token, descobre o id da sua conversa (ou de um grupo), grava tudo no `.env` (que não vai para o GitHub) e manda uma mensagem de teste.
+
+Para receber também os alertas do Prometheus:
+
+```bash
+docker compose --profile observability up -d
+```
+
+O Alertmanager (`http://<ip-do-pi>:9093`) agrupa e deduplica os alertas e os entrega ao backend, que manda ao Telegram. Assim o token do bot fica num lugar só. Para silenciar um alerta durante uma manutenção, use a página do Alertmanager.
+
 ## Observabilidade da camada 7
 
 A camada 7 do modelo OSI é a de aplicação: HTTP, a API REST, o WebSocket do painel e as mensagens MQTT. Tudo o que entra e sai nela é medido, registrado e protegido:
@@ -162,7 +187,7 @@ Grave o **Raspberry Pi OS (64-bit)** com o Raspberry Pi Imager (ative o SSH e co
 
 ```bash
 git clone https://github.com/emanueleborges/monitor-ambiente.git
-cd env-monitor-ai
+cd monitor-ambiente
 bash scripts/setup-pi.sh      # instala o Docker na 1ª vez; rode de novo depois de reiniciar a sessão
 ```
 
@@ -269,7 +294,7 @@ firmware/    ESP32-C3 (Arduino/PlatformIO): BME280 -> MQTT, reconexão, Last Wil
 ml/          features, gerador sintético, treino + export LiteRT int8, serviço de inferência, simulador
 backend/     NestJS: ingestão MQTT, SQLite (node:sqlite), REST, Socket.IO, métricas, rate limit, assistente (Ollama)
 dashboard/   React + Vite + Recharts, PWA, layout para 800x480; nginx com proteção L7
-observability/  Prometheus (coleta + alertas) e Grafana (datasource e painel provisionados)
+observability/  Prometheus (coleta + alertas), Alertmanager (rotas) e Grafana (painel provisionado)
 scripts/     setup do Pi e modo quiosque
 ```
 
@@ -290,11 +315,11 @@ Não exponha as portas 80 e 1883 para a internet sem TLS e autenticação.
 
 ## Próximos passos
 
-- [ ] Notificação no Telegram quando abrir um incidente
+- [x] Notificação no Telegram quando abrir um incidente
 - [ ] Retreino automático semanal no próprio Pi
 - [ ] TinyML também no ESP32-C3 (alertas mesmo sem o Pi)
 - [ ] Mais sensores: CO₂ (SCD40), material particulado (PMS5003)
-- [ ] Alertmanager para enviar os alertas do Prometheus ao Telegram
+- [x] Alertmanager para enviar os alertas do Prometheus ao Telegram
 - [ ] Rastreamento com OpenTelemetry (backend → IA via MQTT)
 
 ## Licença

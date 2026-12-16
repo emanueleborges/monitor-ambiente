@@ -26,6 +26,19 @@ export const config = {
   assistantMaxAlerts: Number(process.env.ASSISTANT_MAX_ALERTS ?? 3),
   /** Fuso usado nos horários que o assistente cita. */
   timeZone: process.env.TZ || 'America/Sao_Paulo',
+  /** Telegram (vazio = desligado). Configure com scripts/setup-telegram.sh. */
+  telegramBotToken: process.env.TELEGRAM_BOT_TOKEN ?? '',
+  telegramChatId: process.env.TELEGRAM_CHAT_ID ?? '',
+  telegramApiUrl: (process.env.TELEGRAM_API_URL ?? 'https://api.telegram.org').replace(/\/$/, ''),
+  /** Aceita comandos (/status, /pergunte...) além de mandar avisos. */
+  telegramCommands: (process.env.TELEGRAM_COMMANDS ?? 'true') !== 'false',
+  /** Manda a explicação do assistente como resposta ao aviso de incidente. */
+  telegramExplain: (process.env.TELEGRAM_EXPLAIN ?? 'true') !== 'false',
+  telegramExplainDelayMs: Number(process.env.TELEGRAM_EXPLAIN_DELAY_S ?? 45) * 1000,
+  /** No máximo um aviso de incidente por sensor nesse intervalo. */
+  telegramCooldownMs: Number(process.env.TELEGRAM_COOLDOWN_MIN ?? 10) * 60_000,
+  /** Link do painel nas mensagens (ex.: http://raspberrypi.local). */
+  dashboardUrl: process.env.DASHBOARD_URL ?? '',
   logFormat: process.env.LOG_FORMAT ?? (process.env.NODE_ENV === 'production' ? 'json' : 'text'),
 };
 

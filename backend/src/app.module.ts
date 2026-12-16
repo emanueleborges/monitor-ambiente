@@ -6,6 +6,8 @@ import { AssistantController } from './assistant/assistant.controller';
 import { AssistantService } from './assistant/assistant.service';
 import { config } from './config';
 import { MqttIngestService } from './ingest/mqtt-ingest.service';
+import { AlertmanagerController } from './notify/alertmanager.controller';
+import { TelegramService } from './notify/telegram.service';
 import { HttpObservabilityMiddleware } from './observability/http-observability.middleware';
 import { MetricsController } from './observability/metrics.controller';
 import { MetricsService } from './observability/metrics.service';
@@ -17,13 +19,14 @@ import { StorageService } from './storage/storage.service';
     // Limite por IP na API (segunda barreira; o nginx também limita). Excedeu -> HTTP 429, contado nas métricas.
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: config.rateLimitPerMinute }]),
   ],
-  controllers: [ApiController, MetricsController, AssistantController],
+  controllers: [ApiController, MetricsController, AssistantController, AlertmanagerController],
   providers: [
     MetricsService,
     StorageService,
     RealtimeGateway,
     MqttIngestService,
     AssistantService,
+    TelegramService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
   ],
 })

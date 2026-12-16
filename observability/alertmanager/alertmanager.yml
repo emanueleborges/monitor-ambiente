@@ -1,0 +1,29 @@
+# Alertmanager do env-monitor-ai.
+# Agrupa e deduplica os alertas do Prometheus e entrega ao backend, que manda para o Telegram
+# (o token do bot fica só no .env do backend; aqui não há segredo nenhum).
+route:
+  receiver: telegram
+  group_by: [alertname, device]
+  group_wait: 30s          # espera alertas "irmãos" chegarem para mandar uma mensagem só
+  group_interval: 5m
+  repeat_interval: 4h      # lembra de novo se o problema continuar
+  routes:
+    # Os incidentes da IA já chegam ao Telegram direto do backend, com mais detalhes e explicação.
+    - matchers: [alertname = "AnomaliaNoAmbiente"]
+      receiver: silencio
+    # Alertas informativos ficam só no Grafana e no Prometheus.
+    - matchers: [severity = "info"]
+      receiver: silencio
+
+inhibit_rules:
+  # Broker fora do ar já explica sensores silenciosos e mensagens faltando: não manda tudo junto.
+  - source_matchers: [alertname = "BrokerMqttDesconectado"]
+    target_matchers: [alertname =~ "SensorSilencioso|ServicoDeIAForaDoAr"]
+
+receivers:
+  - name: telegram
+    webhook_configs:
+      - url: http://backend:3000/api/internal/alertmanager
+        send_resolved: true
+        max_alerts: 10
+  - name: silencio
