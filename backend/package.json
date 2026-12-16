@@ -18,7 +18,7 @@
     "@nestjs/common": "^11.1.0",
     "@nestjs/core": "^11.1.0",
     "@nestjs/platform-express": "^11.1.0",
-    "@nestjs/platform-socket.io": "^11.1.0",
+    "@nestjs/platform-socket.io": "^12.6.3",
     "@nestjs/throttler": "^6.8.0",
     "@nestjs/websockets": "^11.1.0",
     "mqtt": "^5.10.0",
