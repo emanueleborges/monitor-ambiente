@@ -15,7 +15,7 @@
     "test": "tsc -p tsconfig.test.json && node --disable-warning=ExperimentalWarning --test --test-reporter=spec --test-concurrency=1 'dist-test/test/*.test.js'"
   },
   "dependencies": {
-    "@nestjs/common": "^11.1.0",
+    "@nestjs/common": "^12.6.3",
     "@nestjs/core": "^11.1.0",
     "@nestjs/platform-express": "^11.1.0",
     "@nestjs/platform-socket.io": "^11.1.0",
