@@ -119,7 +119,7 @@ class Detector:
         win = np.asarray([w[0] for w in st.window], dtype=np.float32)
 
         # Regra 2: sensor travado (mesmo valor exato o minuto inteiro em todas as grandezas).
-        if np.all(win.std(axis=0) == 0):
+        if np.all(np.ptp(win, axis=0) == 0):  # amplitude exata; o desvio-padrão em float32 sobra ~1e-6
             return self._result(device, None, {}, True, "sensor", "leituras congeladas: sensor pode estar travado")
 
         base = np.asarray(st.clean, dtype=np.float32).mean(axis=0)

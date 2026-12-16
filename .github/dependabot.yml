@@ -1,0 +1,20 @@
+# Atualizações automáticas de dependências (abre PRs agrupados uma vez por mês)
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /backend
+    schedule: { interval: monthly }
+    groups: { backend: { update-types: [minor, patch] } }
+  - package-ecosystem: npm
+    directory: /dashboard
+    schedule: { interval: monthly }
+    groups: { dashboard: { update-types: [minor, patch] } }
+  - package-ecosystem: pip
+    directory: /ml
+    schedule: { interval: monthly }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+  - package-ecosystem: docker
+    directories: [/backend, /dashboard, /ml]
+    schedule: { interval: monthly }

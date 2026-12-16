@@ -83,7 +83,7 @@ curl -fsS -X POST "$API/bot$TOKEN/sendMessage" -H 'Content-Type: application/jso
 echo
 echo "== 3. Aplicando =="
 docker compose up -d --force-recreate backend
-if docker compose ps --services --status running | grep -qx prometheus; then
+if grep -qx prometheus <<< "$(docker compose ps --services --status running)"; then
   docker compose --profile observability up -d alertmanager prometheus
 fi
 echo

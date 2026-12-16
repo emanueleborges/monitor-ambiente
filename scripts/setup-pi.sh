@@ -21,8 +21,16 @@ if [ ! -f .env ]; then
   echo "==> Criei o arquivo .env. Troque a senha do Grafana nele (GRAFANA_PASSWORD)."
 fi
 
-echo "==> Construindo e subindo os serviços (a primeira vez leva alguns minutos no Pi)"
-docker compose up -d --build
+echo "==> Baixando as imagens prontas do GitHub (GHCR)"
+if docker compose pull --ignore-pull-failures --quiet; then
+  echo "    ok (o que não foi baixado será compilado aqui)"
+fi
+echo "==> Subindo os serviços"
+if [ "${BUILD_LOCAL:-0}" = "1" ]; then
+  docker compose up -d --build      # BUILD_LOCAL=1: compila tudo no Pi
+else
+  docker compose up -d              # usa as imagens baixadas; compila só as que faltarem
+fi
 
 IP=$(hostname -I | awk '{print $1}')
 echo

@@ -3,7 +3,7 @@
 # Uso (no Pi, dentro da pasta do projeto):  bash scripts/audit-assistant.sh
 # Gera um relatório na tela e em audit-assistant-<data>.txt para você compartilhar.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 OUT="audit-assistant-$(date +%Y%m%d-%H%M%S).txt"
 exec > >(tee "$OUT") 2>&1
 
@@ -55,7 +55,7 @@ esac
 hr "2. Contêineres (uso agora)"
 docker compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' 2>/dev/null
 docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' 2>/dev/null
-if ! docker compose ps --services --status running 2>/dev/null | grep -qx ollama; then
+if ! grep -qx ollama <<< "$(docker compose ps --services --status running 2>/dev/null)"; then
   add "CRÍTICO: o Ollama não está rodando. Rode: bash scripts/setup-assistant.sh"
   hr "Diagnóstico"; printf ' - %s\n' "${FINDINGS[@]}"; exit 1
 fi

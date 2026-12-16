@@ -32,9 +32,13 @@ if [ -f "$DIR/.env" ] && ! grep -q '^ASSISTANT_MODEL=' "$DIR/.env"; then
   grep -E '^(TZ|ASSISTANT_MODEL)=' "$DIR/.env.example" >> "$DIR/.env"
 fi
 
-echo "==> Reconstruindo e reiniciando os serviços (os dados nos volumes do Docker são mantidos)"
+echo "==> Atualizando os serviços (os dados nos volumes do Docker são mantidos)"
 cd "$DIR"
-docker compose up -d --build
+if docker compose pull --ignore-pull-failures --quiet && [ "${BUILD_LOCAL:-0}" != "1" ]; then
+  docker compose up -d
+else
+  docker compose up -d --build
+fi
 docker compose ps
 echo
 echo "Atualizado. Se algo der errado, a versão anterior está em $BACKUP"

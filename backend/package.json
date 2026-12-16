@@ -2,7 +2,7 @@
   "name": "envmon-backend",
   "version": "1.0.0",
   "private": true,
-  "description": "API e ingestão MQTT do env-monitor-ai (NestJS + SQLite nativo do Node)",
+  "description": "API e ingest\u00e3o MQTT do env-monitor-ai (NestJS + SQLite nativo do Node)",
   "license": "MIT",
   "engines": {
     "node": ">=22.13"
@@ -11,7 +11,8 @@
     "build": "nest build",
     "start": "node dist/main.js",
     "dev": "nest start --watch",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "tsc -p tsconfig.test.json && node --disable-warning=ExperimentalWarning --test --test-reporter=spec --test-concurrency=1 'dist-test/test/*.test.js'"
   },
   "dependencies": {
     "@nestjs/common": "^11.1.0",

@@ -1,5 +1,11 @@
 # EnvMon AI — monitor de ambiente com IA na borda
 
+[![CI](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml/badge.svg)](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml)
+![Testes](https://img.shields.io/badge/testes-41-brightgreen)
+![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-arm64-c51a4a?logo=raspberrypi)
+![ESP32-C3](https://img.shields.io/badge/ESP32--C3-RISC--V-e7352c?logo=espressif)
+![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue)
+
 **ESP32-C3 + BME280 → MQTT → Raspberry Pi 5 rodando um detector de anomalias (LiteRT int8) → API NestJS → painel React na tela touch de 7".**
 
 Sem nuvem: os dados nunca saem da sua rede, e a IA roda no próprio Raspberry Pi.
@@ -245,6 +251,30 @@ ssh <usuario>@<ip-do-pi> "cd env-monitor-ai && docker compose restart inference"
 ```
 
 O script mostra o limiar escolhido, o erro do modelo int8 em comparação com o original e, nos dados sintéticos, a taxa de detecção.
+
+## Qualidade e CI
+
+Cada push no GitHub roda o workflow [CI](.github/workflows/ci.yml):
+
+| Job | O que verifica |
+|---|---|
+| **Backend** | tipos, build e **24 testes** (`node:test`): validação de payloads, incidentes no SQLite, contexto do assistente, Telegram e a API inteira de ponta a ponta (validação, métricas, `X-Request-Id`, SSE, webhook) |
+| **IA** | **17 testes** (`pytest`) com o modelo LiteRT real: treino e inferência geram o mesmo vetor, zero falso alarme em 6 h de dados limpos, detecção de cada tipo de evento e as regras de falha de sensor |
+| **Painel** | tipos e build de produção |
+| **Firmware** | compila o ESP32-C3 com PlatformIO |
+| **Configurações** | `docker compose config`, `promtool` (Prometheus e regras), `amtool` (Alertmanager), `nginx -t` e `shellcheck` |
+| **Imagens** | só na `main`, com tudo verde: publica as imagens **ARM64** no GitHub Container Registry, compiladas num runner ARM nativo |
+
+Com as imagens prontas, o Pi só baixa (`docker compose pull`) em vez de compilar por ~15 minutos. Para compilar localmente mesmo assim: `BUILD_LOCAL=1 bash scripts/setup-pi.sh`.
+
+> Na primeira publicação, confira em **github.com/emanueleborges?tab=packages** se os pacotes `monitor-ambiente-*` estão **públicos** (Package settings → Change visibility); assim o Pi baixa sem login.
+
+Rodar os testes no seu computador:
+
+```bash
+cd backend && npm test
+cd ml && pip install -r requirements-dev.txt && python -m pytest tests
+```
 
 ## Desenvolvimento local (sem Pi)
 

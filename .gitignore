@@ -13,3 +13,4 @@ mosquitto/passwd
 *.tsbuildinfo
 .env
 audit-assistant-*.txt
+dist-test/

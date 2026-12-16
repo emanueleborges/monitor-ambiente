@@ -1,5 +1,8 @@
 # env-monitor-ai — tudo roda no Raspberry Pi 5 (Raspberry Pi OS 64-bit)
-#   docker compose up -d --build                        sobe broker, IA, API e painel
+#   docker compose pull --ignore-pull-failures && docker compose up -d
+#                                                        baixa as imagens prontas (GHCR) e sobe tudo;
+#                                                        sem internet ou sem imagem, compila no próprio Pi
+#   docker compose up -d --build                        força compilar localmente (depois de mexer no código)
 #   docker compose --profile demo up -d simulator        (opcional) sensores simulados, sem hardware
 #   docker compose --profile observability up -d         (opcional) Prometheus + Grafana (camada 7)
 #   bash scripts/setup-assistant.sh                      (opcional) assistente com modelo de linguagem local
@@ -15,6 +18,7 @@ services:
       - mosquitto-data:/mosquitto/data
 
   inference:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-inference:${IMAGE_TAG:-latest}
     build: ./ml
     restart: unless-stopped
     environment:
@@ -27,6 +31,7 @@ services:
     depends_on: [mosquitto]
 
   backend:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-backend:${IMAGE_TAG:-latest}
     build: ./backend
     restart: unless-stopped
     environment:
@@ -49,6 +54,7 @@ services:
     depends_on: [mosquitto]
 
   dashboard:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-dashboard:${IMAGE_TAG:-latest}
     build: ./dashboard
     restart: unless-stopped
     ports:
@@ -56,6 +62,7 @@ services:
     depends_on: [backend]
 
   simulator:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-inference:${IMAGE_TAG:-latest}
     build: ./ml
     profiles: [demo]
     command: ["python", "simulate.py", "--mqtt", "mqtt://mosquitto:1883", "--devices", "sala,quarto", "--anomaly-every", "300"]
