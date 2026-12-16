@@ -1,3 +1,4 @@
+
 # EnvMon AI — monitor de ambiente com IA na borda
 
 [![CI](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml/badge.svg)](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml)
