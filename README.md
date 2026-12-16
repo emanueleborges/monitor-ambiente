@@ -1,7 +1,7 @@
 # EnvMon AI — monitor de ambiente com IA na borda
 
 [![CI](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml/badge.svg)](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml)
-![Testes](https://img.shields.io/badge/testes-41-brightgreen)
+![Testes](https://img.shields.io/badge/testes-48-brightgreen)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-arm64-c51a4a?logo=raspberrypi)
 ![ESP32-C3](https://img.shields.io/badge/ESP32--C3-RISC--V-e7352c?logo=espressif)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue)
@@ -104,6 +104,30 @@ O script verifica o Pi (temperatura, desaceleração por calor ou fonte fraca, R
 | **Escrever a resposta** | gerar token a token | respostas curtas (`ASSISTANT_NUM_PREDICT=220`) ou um modelo menor (`qwen2.5:1.5b`) |
 
 O relatório termina com um diagnóstico (ex.: "CALOR: a CPU já foi desacelerada", "RACIOCÍNIO ESCONDIDO", "GARGALO: escrever a resposta") e é salvo em `audit-assistant-<data>.txt`. O painel também mostra essa divisão embaixo de cada resposta, e o Grafana tem uma seção do assistente com alertas de lentidão e de recarga do modelo.
+
+## Retreino automático semanal
+
+O ambiente muda com as estações, com móveis e aparelhos novos. Toda semana (padrão: **domingo às 03:00**), o próprio Pi retreina o detector com os seus dados:
+
+1. **Baixa** pela API as leituras reais dos últimos 14 dias de todos os sensores.
+2. **Limpa:** remove os períodos de incidente (com margem antes e depois), para o modelo não aprender uma anomalia como "normal".
+3. **Treina** um candidato e o quantiza em int8, como o modelo original.
+4. **Compara** o candidato com o modelo atual nos **mesmos dados recentes**, que nenhum dos dois viu no treino: falsos alarmes por dia e detecção de anomalias injetadas nesses dados.
+5. **Só troca se o candidato for pelo menos tão bom.** Ele precisa detectar ≥ 85% dos eventos, não pode perder mais de 5 pontos de detecção e pode ter no máximo +0,5 falso alarme por dia.
+6. **Avisa no Telegram** com os números de antes e depois e guarda os 4 modelos anteriores em `history/`.
+
+O serviço de inferência percebe o arquivo novo e **troca de modelo sem reiniciar**, reaproveitando o histórico de leituras de cada sensor (não precisa de novo aquecimento). Se o arquivo novo estiver incompatível, ele mantém o modelo atual.
+
+```bash
+docker compose --profile retrain up -d retrainer
+```
+
+- **Retreinar agora:** `docker compose --profile retrain run --rm retrainer python retrain.py --now`
+- **Só testar, sem trocar:** acrescente `--dry-run`. O resultado fica em `last_retrain.json`.
+- **Dia, hora e quantidade de dados:** `RETRAIN_WEEKDAY`, `RETRAIN_HOUR`, `RETRAIN_DAYS` e `RETRAIN_MIN_DAYS` no `.env`.
+- **Privacidade:** o modelo retreinado fica num volume do Docker (`models-active`), **fora do git**: o repositório continua com o modelo sintético, e os seus dados não vão parar no GitHub.
+
+O treino usa o TensorFlow (imagem `trainer`, publicada pelo CI para arm64), com no máximo 3 núcleos e 3 GB de RAM, para não travar o resto do Pi. O tempo depende da quantidade de dados e fica registrado em `last_retrain.json` (`duration_s`). O painel e o comando `/status` do Telegram mostram qual modelo está ativo, e o Grafana mostra a idade do modelo e as trocas.
 
 ## Notificações no Telegram
 
@@ -236,21 +260,13 @@ pio device monitor
 
 Use um `DEVICE_ID` diferente para cada sensor (`sala`, `quarto`, `laboratorio`...). Eles aparecem sozinhos no painel.
 
-### 3. Retreinar com os seus dados (recomendado depois de 3+ dias coletando)
+### 3. Retreinar com os seus dados (depois de 3+ dias coletando)
 
-O modelo que vem no repositório foi treinado com dados sintéticos. Ele funciona, mas fica muito melhor com dados do seu ambiente. Rode o treino no Mac ou PC:
+O modelo que vem no repositório foi treinado com dados sintéticos. Ele funciona, mas fica muito melhor com dados do seu ambiente. O jeito mais simples é ligar o [retreino automático](#retreino-automático-semanal), que faz tudo sozinho toda semana. Para retreinar agora:
 
 ```bash
-cd ml
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-train.txt
-curl -o dados.csv "http://<ip-do-pi>/api/readings/export.csv?deviceId=sala"
-python train.py --csv dados.csv
-scp models/* <usuario>@<ip-do-pi>:~/env-monitor-ai/ml/models/
-ssh <usuario>@<ip-do-pi> "cd env-monitor-ai && docker compose restart inference"
+docker compose --profile retrain run --rm retrainer python retrain.py --now
 ```
-
-O script mostra o limiar escolhido, o erro do modelo int8 em comparação com o original e, nos dados sintéticos, a taxa de detecção.
 
 ## Qualidade e CI
 
@@ -259,11 +275,11 @@ Cada push no GitHub roda o workflow [CI](.github/workflows/ci.yml):
 | Job | O que verifica |
 |---|---|
 | **Backend** | tipos, build e **24 testes** (`node:test`): validação de payloads, incidentes no SQLite, contexto do assistente, Telegram e a API inteira de ponta a ponta (validação, métricas, `X-Request-Id`, SSE, webhook) |
-| **IA** | **17 testes** (`pytest`) com o modelo LiteRT real: treino e inferência geram o mesmo vetor, zero falso alarme em 6 h de dados limpos, detecção de cada tipo de evento e as regras de falha de sensor |
+| **IA** | **24 testes** (`pytest`) com o modelo LiteRT real: treino e inferência geram o mesmo vetor, zero falso alarme em 6 h de dados limpos, detecção de cada tipo de evento, regras de falha de sensor, limpeza dos incidentes no retreino, regras de decisão, agenda semanal e troca de modelo sem reiniciar |
 | **Painel** | tipos e build de produção |
 | **Firmware** | compila o ESP32-C3 com PlatformIO |
 | **Configurações** | `docker compose config`, `promtool` (Prometheus e regras), `amtool` (Alertmanager), `nginx -t` e `shellcheck` |
-| **Imagens** | só na `main`, com tudo verde: publica as imagens **ARM64** no GitHub Container Registry, compiladas num runner ARM nativo |
+| **Imagens** | só na `main`, com tudo verde: publica as imagens **ARM64** (backend, painel, inferência e treino) no GitHub Container Registry, compiladas num runner ARM nativo |
 
 Com as imagens prontas, o Pi só baixa (`docker compose pull`) em vez de compilar por ~15 minutos. Para compilar localmente mesmo assim: `BUILD_LOCAL=1 bash scripts/setup-pi.sh`.
 
@@ -321,7 +337,7 @@ Eventos Socket.IO: `reading`, `score`, `alert`, `device`, `inference`.
 
 ```
 firmware/    ESP32-C3 (Arduino/PlatformIO): BME280 -> MQTT, reconexão, Last Will
-ml/          features, gerador sintético, treino + export LiteRT int8, serviço de inferência, simulador
+ml/          features, gerador sintético, treino + export LiteRT int8, retreino semanal, serviço de inferência, simulador
 backend/     NestJS: ingestão MQTT, SQLite (node:sqlite), REST, Socket.IO, métricas, rate limit, assistente (Ollama)
 dashboard/   React + Vite + Recharts, PWA, layout para 800x480; nginx com proteção L7
 observability/  Prometheus (coleta + alertas), Alertmanager (rotas) e Grafana (painel provisionado)
@@ -345,11 +361,19 @@ Não exponha as portas 80 e 1883 para a internet sem TLS e autenticação.
 
 ## Próximos passos
 
-- [x] Notificação no Telegram quando abrir um incidente
-- [ ] Retreino automático semanal no próprio Pi
+**Feito**
+
+- [x] Notificação no Telegram quando abrir um incidente, com a explicação da IA e os comandos `/status`, `/incidentes` e `/pergunte`
+- [x] Alertmanager para enviar os alertas do Prometheus ao Telegram
+- [x] Assistente com modelo de linguagem local (Ollama) e auditoria de lentidão
+- [x] Observabilidade da camada 7: métricas, logs estruturados, `X-Request-Id`, limite de taxa, Prometheus e Grafana
+- [x] Testes automatizados (48), CI no GitHub Actions e imagens ARM64 no GitHub Container Registry
+- [x] Retreino automático semanal no próprio Pi, com validação antes de trocar o modelo
+
+**Pendente**
+
 - [ ] TinyML também no ESP32-C3 (alertas mesmo sem o Pi)
 - [ ] Mais sensores: CO₂ (SCD40), material particulado (PMS5003)
-- [x] Alertmanager para enviar os alertas do Prometheus ao Telegram
 - [ ] Rastreamento com OpenTelemetry (backend → IA via MQTT)
 
 ## Licença

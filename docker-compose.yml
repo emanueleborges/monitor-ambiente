@@ -6,6 +6,7 @@
 #   docker compose --profile demo up -d simulator        (opcional) sensores simulados, sem hardware
 #   docker compose --profile observability up -d         (opcional) Prometheus + Grafana (camada 7)
 #   bash scripts/setup-assistant.sh                      (opcional) assistente com modelo de linguagem local
+#   docker compose --profile retrain up -d retrainer      (opcional) retreino automático toda semana
 
 services:
   mosquitto:
@@ -23,11 +24,12 @@ services:
     restart: unless-stopped
     environment:
       MQTT_URL: mqtt://mosquitto:1883
-      MODEL_DIR: /app/models
       LOG_FORMAT: json           # logs estruturados (uma linha JSON por evento)
       METRICS_PORT: "9101"       # métricas Prometheus (só na rede interna do Docker)
+      MODEL_DIRS: /models:/app/models   # primeiro o modelo retreinado no Pi; senão, o do repositório
     volumes:
-      - ./ml/models:/app/models:ro   # troque o modelo sem rebuild: copie e reinicie o serviço
+      - ./ml/models:/app/models:ro      # modelo que vem no repositório
+      - models-active:/models:ro        # modelo retreinado (troca sozinha, sem reiniciar)
     depends_on: [mosquitto]
 
   backend:
@@ -67,6 +69,30 @@ services:
     profiles: [demo]
     command: ["python", "simulate.py", "--mqtt", "mqtt://mosquitto:1883", "--devices", "sala,quarto", "--anomaly-every", "300"]
     depends_on: [mosquitto]
+
+  # ---------- Retreino automático semanal (perfil opcional) ----------
+  retrainer:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-trainer:${IMAGE_TAG:-latest}
+    build:
+      context: ./ml
+      dockerfile: Dockerfile.train
+    profiles: [retrain]
+    restart: unless-stopped
+    environment:
+      API_URL: http://backend:3000
+      MODEL_DIR: /models
+      FALLBACK_MODEL_DIR: /app/models
+      TZ: ${TZ:-America/Sao_Paulo}
+      RETRAIN_WEEKDAY: ${RETRAIN_WEEKDAY:-6}     # 0 = segunda ... 6 = domingo
+      RETRAIN_HOUR: ${RETRAIN_HOUR:-3}
+      RETRAIN_DAYS: ${RETRAIN_DAYS:-14}          # dias de dados usados no treino
+      RETRAIN_MIN_DAYS: ${RETRAIN_MIN_DAYS:-3}   # abaixo disso, espera mais dados
+    volumes:
+      - models-active:/models
+      - ./ml/models:/app/models:ro
+    cpus: "3"            # deixa um núcleo livre para o resto do sistema durante o treino
+    mem_limit: 3g
+    depends_on: [backend]
 
   # ---------- Assistente com modelo de linguagem local (perfil opcional) ----------
   ollama:
@@ -138,3 +164,4 @@ volumes:
   grafana-data:
   ollama-data:
   alertmanager-data:
+  models-active:        # modelo retreinado com os dados do seu ambiente (fica fora do git)

@@ -2,6 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@ne
 import { AssistantService } from '../assistant/assistant.service';
 import { config } from '../config';
 import { MetricsService } from '../observability/metrics.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { StorageService } from '../storage/storage.service';
 import { Alert } from '../storage/types';
 
@@ -36,6 +37,7 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
     private readonly storage: StorageService,
     private readonly assistant: AssistantService,
     private readonly metrics: MetricsService,
+    private readonly realtime: RealtimeGateway,
   ) {}
 
   get enabled() {
@@ -96,6 +98,13 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
       this.log.warn(`falha ao enviar (${kind}): ${(e as Error).message}`);
       return null;
     }
+  }
+
+  /** Texto de um serviço interno: tudo é escapado, exceto negrito simples (<b>...</b>). */
+  async notifyText(kind: string, text: string): Promise<boolean> {
+    if (!text.trim()) return false;
+    const safe = esc(text.slice(0, 3500)).replace(/&lt;(\/?)b&gt;/g, '<$1b>');
+    return (await this.send(kind.replace(/[^a-z_]/gi, '').slice(0, 30) || 'internal', safe)) != null;
   }
 
   // ---------------------------------------------------------------- incidentes da IA
@@ -239,13 +248,17 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
   private statusText(): string {
     const devices = this.storage.devices();
     if (!devices.length) return 'Nenhum sensor cadastrado ainda.';
+    const inf = this.realtime?.inferenceStatus as { online?: boolean; modelVersion?: string; source?: string } | null;
+    const model = !inf?.online
+      ? '\n\n🧠 IA: fora do ar'
+      : `\n\n🧠 Modelo ${esc(inf.modelVersion)} (${String(inf.source ?? '').startsWith('auto:') ? 'retreinado com os seus dados' : String(inf.source ?? '').startsWith('csv:') ? 'seus dados' : 'dados sintéticos'})`;
     return devices
       .map((d) => {
         const head = `${d.status === 'online' ? '🟢' : '⚪'} <b>${esc(d.id)}</b>${d.openAlert ? ` ⚠️ ${esc(d.openAlert.reason ?? 'em alerta')}` : ''}`;
         const r = d.latest;
         return r ? `${head}\n🌡️ ${fmt(r.temperature)} °C · 💧 ${fmt(r.humidity, 0)} % · 🧭 ${fmt(r.pressure)} hPa` : head;
       })
-      .join('\n\n');
+      .join('\n\n') + model;
   }
 
   private alertsText(): string {

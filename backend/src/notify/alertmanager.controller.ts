@@ -16,4 +16,12 @@ export class AlertmanagerController {
   receive(@Body() payload: unknown) {
     return this.telegram.onAlertmanager(payload);
   }
+
+  /** Avisos de serviços internos (ex.: o retreino semanal do modelo). */
+  @Post('notify')
+  @HttpCode(200)
+  async notify(@Body() body: { kind?: string; text?: string }) {
+    const sent = await this.telegram.notifyText(String(body?.kind ?? 'internal'), String(body?.text ?? ''));
+    return { sent };
+  }
 }

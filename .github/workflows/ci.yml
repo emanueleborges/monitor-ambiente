@@ -72,7 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: docker compose
-        run: docker compose --profile demo --profile observability --profile assistant config --quiet
+        run: docker compose --profile demo --profile observability --profile assistant --profile retrain config --quiet
       - name: Prometheus (config e regras de alerta)
         run: |
           docker run --rm -v "$PWD/observability/prometheus:/etc/prometheus:ro" \
@@ -107,10 +107,16 @@ jobs:
         include:
           - service: backend
             context: backend
+            file: backend/Dockerfile
           - service: dashboard
             context: dashboard
+            file: dashboard/Dockerfile
           - service: inference
             context: ml
+            file: ml/Dockerfile
+          - service: trainer
+            context: ml
+            file: ml/Dockerfile.train
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -129,6 +135,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           platforms: linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

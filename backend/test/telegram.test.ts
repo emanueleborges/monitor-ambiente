@@ -37,7 +37,7 @@ test('escapa HTML para o Telegram', () => {
 });
 
 test('incidente: avisa ao abrir e responde na mesma conversa ao fechar', async () => {
-  const t = new TelegramService(storage, assistant, new MetricsService());
+  const t = new TelegramService(storage, assistant, new MetricsService(), null as any);
   t.onAlertChange(alert(1) as any, 'opened');
   await flush();
   assert.equal(sent.length, 1);
@@ -55,7 +55,7 @@ test('incidente: avisa ao abrir e responde na mesma conversa ao fechar', async (
 
 test('anti-spam: segura o segundo aviso do mesmo sensor e não avisa o fim dele', async () => {
   const m = new MetricsService();
-  const t = new TelegramService(storage, assistant, m);
+  const t = new TelegramService(storage, assistant, m, null as any);
   t.onAlertChange(alert(1) as any, 'opened');
   t.onAlertChange(alert(2) as any, 'opened');
   await flush();
@@ -66,7 +66,7 @@ test('anti-spam: segura o segundo aviso do mesmo sensor e não avisa o fim dele'
 });
 
 test('alertas do Alertmanager viram mensagens de disparo e de resolução', async () => {
-  const t = new TelegramService(storage, assistant, new MetricsService());
+  const t = new TelegramService(storage, assistant, new MetricsService(), null as any);
   const r = await t.onAlertmanager({
     alerts: [
       { status: 'firing', labels: { alertname: 'SensorSilencioso', severity: 'critical' }, annotations: { summary: 'Sensor sala calado' }, startsAt: new Date().toISOString() },
@@ -80,7 +80,7 @@ test('alertas do Alertmanager viram mensagens de disparo e de resolução', asyn
 
 test('desligado sem token: não chama a API', async () => {
   Object.assign(config, { telegramBotToken: '' });
-  const t = new TelegramService(storage, assistant, new MetricsService());
+  const t = new TelegramService(storage, assistant, new MetricsService(), null as any);
   t.onAlertChange(alert(1) as any, 'opened');
   await flush();
   assert.equal(sent.length, 0);

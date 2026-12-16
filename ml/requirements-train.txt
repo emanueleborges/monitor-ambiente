@@ -1,3 +1,4 @@
-# Treino (rode no Mac/PC). No Mac Apple Silicon, "tensorflow" já funciona nativamente.
+# Treino (no Mac/PC ou no contêiner retrainer do Pi). O TensorFlow tem versão oficial para arm64.
 -r requirements.txt
 tensorflow>=2.16
+tzdata

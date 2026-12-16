@@ -157,8 +157,8 @@ export default function App() {
                 </div>
                 {sideTab === 'alerts' ? panels.alerts : panels.assistant}
                 {inference?.modelVersion && (
-                  <p className="model-info muted">
-                    Modelo {inference.modelVersion} · {Math.round((inference.modelBytes ?? 0) / 1024)} KB int8 · LiteRT
+                  <p className="model-info muted" title={inference.source}>
+                    Modelo {inference.modelVersion} · {modelOrigin(inference.source)} · {Math.round((inference.modelBytes ?? 0) / 1024)} KB int8 · LiteRT
                   </p>
                 )}
               </aside>
@@ -168,6 +168,17 @@ export default function App() {
       )}
     </div>
   );
+}
+
+/** De onde veio o modelo ativo, em português. */
+function modelOrigin(source?: string): string {
+  if (!source) return 'origem desconhecida';
+  if (source.startsWith('auto:')) {
+    const days = source.split(':')[2];
+    return `retreinado no Pi com ${days?.replace('d', ' dias').replace('.', ',') ?? 'os seus'} de dados`;
+  }
+  if (source.startsWith('csv:')) return 'treinado com os seus dados';
+  return 'dados sintéticos';
 }
 
 function toggleFullscreen() {
