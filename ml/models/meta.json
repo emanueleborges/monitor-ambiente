@@ -1,0 +1,61 @@
+{
+  "version": "20261216-125009",
+  "source": "synthetic:7.0d",
+  "features": [
+    "temperature",
+    "humidity",
+    "pressure"
+  ],
+  "window": 12,
+  "history": 132,
+  "interval_s": 5,
+  "consecutive": 2,
+  "threshold": 1.0838819742202759,
+  "normalizer": {
+    "level_mean": [
+      28.47131674292192,
+      72.1141445692332,
+      1010.4898423321927
+    ],
+    "level_std": [
+      1.8172640081539946,
+      5.330447704959043,
+      1.2010102603070572
+    ],
+    "delta_mean": [
+      1.8359128591119786e-05,
+      -9.747192205284822e-05,
+      -3.8667332077349466e-05
+    ],
+    "delta_std": [
+      0.056590073948830456,
+      0.3540923086083263,
+      0.056512340123746736
+    ],
+    "dev_mean": [
+      0.0012123977729506677,
+      -0.006440155717518543,
+      -0.0025408374761604164
+    ],
+    "dev_std": [
+      0.056470069072458454,
+      0.2869417109108988,
+      0.05430787542474653
+    ]
+  },
+  "model_bytes": 15616,
+  "train_windows": 96637,
+  "evaluation": {
+    "events": 40,
+    "detected": 40,
+    "detection_rate": 1.0,
+    "per_kind": {
+      "spike": "10/10",
+      "door_open": "10/10",
+      "heater": "10/10",
+      "pressure_glitch": "10/10"
+    },
+    "median_detection_delay_s": 15.0,
+    "false_alarms_per_day": 0.0
+  }
+}

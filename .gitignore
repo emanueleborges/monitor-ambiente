@@ -1,0 +1,15 @@
+node_modules/
+dist/
+data/
+*.db
+*.db-*
+__pycache__/
+.venv/
+*.csv
+.DS_Store
+.pio/
+firmware/include/config.h
+mosquitto/passwd
+*.tsbuildinfo
+.env
+audit-assistant-*.txt

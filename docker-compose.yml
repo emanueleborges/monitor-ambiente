@@ -1,0 +1,115 @@
+# env-monitor-ai — tudo roda no Raspberry Pi 5 (Raspberry Pi OS 64-bit)
+#   docker compose up -d --build                        sobe broker, IA, API e painel
+#   docker compose --profile demo up -d simulator        (opcional) sensores simulados, sem hardware
+#   docker compose --profile observability up -d         (opcional) Prometheus + Grafana (camada 7)
+#   bash scripts/setup-assistant.sh                      (opcional) assistente com modelo de linguagem local
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "1883:1883"            # o ESP32-C3 publica aqui
+    volumes:
+      - ./mosquitto:/mosquitto/config:ro     # mosquitto.conf (e passwd, se ativar senha)
+      - mosquitto-data:/mosquitto/data
+
+  inference:
+    build: ./ml
+    restart: unless-stopped
+    environment:
+      MQTT_URL: mqtt://mosquitto:1883
+      MODEL_DIR: /app/models
+      LOG_FORMAT: json           # logs estruturados (uma linha JSON por evento)
+      METRICS_PORT: "9101"       # métricas Prometheus (só na rede interna do Docker)
+    volumes:
+      - ./ml/models:/app/models:ro   # troque o modelo sem rebuild: copie e reinicie o serviço
+    depends_on: [mosquitto]
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      MQTT_URL: mqtt://mosquitto:1883
+      DB_PATH: /data/envmon.db
+      RETENTION_DAYS: "30"
+      LOG_FORMAT: json
+      RATE_LIMIT_PER_MINUTE: "300"   # por IP, na API REST
+      TZ: ${TZ:-America/Sao_Paulo}   # fuso dos horários citados pelo assistente
+      OLLAMA_URL: http://ollama:11434
+      ASSISTANT_MODEL: ${ASSISTANT_MODEL:-qwen3.5:2b}
+      ASSISTANT_KEEP_ALIVE: ${ASSISTANT_KEEP_ALIVE:--1}
+      ASSISTANT_NUM_CTX: ${ASSISTANT_NUM_CTX:-2048}
+      ASSISTANT_NUM_PREDICT: ${ASSISTANT_NUM_PREDICT:-220}
+    volumes:
+      - backend-data:/data
+    depends_on: [mosquitto]
+
+  dashboard:
+    build: ./dashboard
+    restart: unless-stopped
+    ports:
+      - "80:80"                # abra http://envmon.local no navegador
+    depends_on: [backend]
+
+  simulator:
+    build: ./ml
+    profiles: [demo]
+    command: ["python", "simulate.py", "--mqtt", "mqtt://mosquitto:1883", "--devices", "sala,quarto", "--anomaly-every", "300"]
+    depends_on: [mosquitto]
+
+  # ---------- Assistente com modelo de linguagem local (perfil opcional) ----------
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [assistant]
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"       # modelo sempre na RAM: sem recarregar do cartão SD (~2 GB) a cada pergunta
+      OLLAMA_NUM_PARALLEL: "1"      # a CPU do Pi atende uma pergunta por vez
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - ollama-data:/root/.ollama   # modelos baixados (~1,5–3 GB)
+
+  # ---------- Observabilidade da camada 7 (perfil opcional) ----------
+  prometheus:
+    image: prom/prometheus:v3.13.5         # versão LTS
+    profiles: [observability]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB  # protege o cartão SD
+    ports:
+      - "9090:9090"                        # alertas em http://<ip-do-pi>:9090/alerts
+    volumes:
+      - ./observability/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    depends_on: [backend, inference]
+
+  grafana:
+    image: grafana/grafana:13.3.0
+    profiles: [observability]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-troque-esta-senha}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_USERS_DEFAULT_LANGUAGE: pt-BR
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/envmon-l7.json
+    ports:
+      - "3001:3000"                        # http://<ip-do-pi>:3001
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus]
+
+volumes:
+  mosquitto-data:
+  backend-data:
+  prometheus-data:
+  grafana-data:
+  ollama-data:

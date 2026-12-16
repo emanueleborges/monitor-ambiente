@@ -1,0 +1,67 @@
+export type Metric = 'temperature' | 'humidity' | 'pressure';
+
+export interface Reading {
+  deviceId?: string;
+  ts: number;
+  temperature: number;
+  humidity: number;
+  pressure: number;
+  rssi?: number | null;
+}
+
+export interface ScorePoint {
+  ts: number;
+  score: number | null;
+  threshold: number;
+  isAnomaly: boolean;
+}
+
+export interface LiveScore extends ScorePoint {
+  deviceId: string;
+  source: 'model' | 'sensor' | null;
+  reason: string | null;
+  components: Record<string, number>;
+}
+
+export interface Alert {
+  id: number;
+  deviceId: string;
+  startTs: number;
+  endTs: number | null;
+  reason: string | null;
+  source: string | null;
+  maxScore: number | null;
+}
+
+export interface Device {
+  id: string;
+  status: 'online' | 'offline';
+  lastSeen: number | null;
+  latest: Reading | null;
+  latestScore: LiveScore | null;
+  openAlert: Alert | null;
+}
+
+export interface Stats {
+  hours: number;
+  samples: number;
+  temperature: { min: number | null; max: number | null; avg: number | null };
+  humidity: { min: number | null; max: number | null; avg: number | null };
+  pressure: { min: number | null; max: number | null; avg: number | null };
+}
+
+export interface InferenceStatus {
+  online: boolean;
+  modelVersion?: string;
+  threshold?: number;
+  modelBytes?: number;
+  warmupSeconds?: number;
+  source?: string;
+}
+
+export const METRICS: Record<Metric, { label: string; unit: string; decimals: number; color: string }> = {
+  // Cores = slots categóricos 1-3 (ordem fixa, validada para daltonismo); ver styles.css
+  temperature: { label: 'Temperatura', unit: '°C', decimals: 1, color: 'var(--series-1)' },
+  humidity: { label: 'Umidade', unit: '%', decimals: 0, color: 'var(--series-2)' },
+  pressure: { label: 'Pressão', unit: 'hPa', decimals: 1, color: 'var(--series-3)' },
+};

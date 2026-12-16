@@ -1,0 +1,5 @@
+# Inferência no Raspberry Pi (leve, sem TensorFlow completo)
+ai-edge-litert>=2.1
+paho-mqtt>=2.1
+numpy>=1.26
+prometheus-client>=0.20

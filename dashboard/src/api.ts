@@ -1,0 +1,121 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { io, Socket } from 'socket.io-client';
+import type { Alert, Device, InferenceStatus, LiveScore, Reading, ScorePoint, Stats } from './types';
+
+async function get<T>(path: string): Promise<T> {
+  const res = await fetch(path);
+  if (!res.ok) throw new Error(`${res.status} em ${path}`);
+  return res.json() as Promise<T>;
+}
+
+let socket: Socket | null = null;
+function getSocket(): Socket {
+  socket ??= io({ transports: ['websocket', 'polling'] });
+  return socket;
+}
+
+/** Lista de dispositivos + status do serviço de IA + estado da conexão em tempo real. */
+export function useDevices() {
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [inference, setInference] = useState<InferenceStatus | null>(null);
+  const [connected, setConnected] = useState(false);
+  const known = useRef(new Set<string>());
+  useEffect(() => { known.current = new Set(devices.map((d) => d.id)); }, [devices]);
+
+  const refresh = useCallback(() => {
+    get<Device[]>('/api/devices').then(setDevices).catch(() => {});
+    get<{ inference: InferenceStatus | null }>('/api/health').then((h) => setInference(h.inference)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const s = getSocket();
+    const onConnect = () => { setConnected(true); refresh(); };
+    const onDisconnect = () => setConnected(false);
+    // Dispositivo novo aparecendo? Recarrega a lista; senão, só atualiza o que mudou.
+    const onDevice = (d: { id: string; status: Device['status'] }) => {
+      if (!known.current.has(d.id)) return refresh();
+      setDevices((list) => list.map((x) => (x.id === d.id ? { ...x, status: d.status } : x)));
+    };
+    const onReading = (r: Reading) => {
+      if (!r.deviceId || !known.current.has(r.deviceId)) return refresh();
+      setDevices((list) => list.map((x) => (x.id === r.deviceId ? { ...x, status: 'online', latest: r, lastSeen: r.ts } : x)));
+    };
+    const onScore = (sc: LiveScore) =>
+      setDevices((list) => list.map((x) => (x.id === sc.deviceId ? { ...x, latestScore: sc } : x)));
+    s.on('connect', onConnect);
+    s.on('disconnect', onDisconnect);
+    s.on('device', onDevice);
+    s.on('reading', onReading);
+    s.on('score', onScore);
+    s.on('alert', refresh);
+    s.on('inference', setInference);
+    if (s.connected) setConnected(true);
+    const t = setInterval(refresh, 30_000);
+    return () => {
+      clearInterval(t);
+      s.off('connect', onConnect); s.off('disconnect', onDisconnect); s.off('device', onDevice);
+      s.off('reading', onReading); s.off('score', onScore); s.off('alert', refresh); s.off('inference', setInference);
+    };
+  }, [refresh]);
+
+  return { devices, inference, connected };
+}
+
+const LIVE_RANGE_MS = 60 * 60 * 1000; // até 1 h, os pontos chegam ao vivo pelo socket
+
+/** Série temporal, pontuações, incidentes e estatísticas de um dispositivo no período escolhido. */
+export function useSeries(deviceId: string | null, rangeMs: number) {
+  const [readings, setReadings] = useState<Reading[]>([]);
+  const [scores, setScores] = useState<ScorePoint[]>([]);
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [loading, setLoading] = useState(false);
+  const live = rangeMs <= LIVE_RANGE_MS;
+  const req = useRef(0);
+
+  const load = useCallback(async () => {
+    if (!deviceId) return;
+    const id = ++req.current;
+    const to = Date.now();
+    const from = to - rangeMs;
+    const q = `deviceId=${encodeURIComponent(deviceId)}&from=${from}&to=${to}&points=${live ? 720 : 500}`;
+    setLoading(true);
+    try {
+      const [r, s, a, st] = await Promise.all([
+        get<Reading[]>(`/api/readings?${q}`),
+        get<ScorePoint[]>(`/api/scores?${q}`),
+        get<Alert[]>(`/api/alerts?deviceId=${encodeURIComponent(deviceId)}&limit=100`),
+        get<Stats>(`/api/stats?deviceId=${encodeURIComponent(deviceId)}&hours=24`),
+      ]);
+      if (id !== req.current) return; // resposta de uma consulta antiga
+      setReadings(r); setScores(s); setAlerts(a); setStats(st);
+    } finally {
+      if (id === req.current) setLoading(false);
+    }
+  }, [deviceId, rangeMs, live]);
+
+  useEffect(() => {
+    load().catch(() => {});
+    const s = getSocket();
+    const cut = () => Date.now() - rangeMs;
+    const onReading = (r: Reading) => {
+      if (!live || r.deviceId !== deviceId) return;
+      setReadings((list) => [...list.filter((p) => p.ts >= cut()), r]);
+    };
+    const onScore = (sc: LiveScore) => {
+      if (!live || sc.deviceId !== deviceId) return;
+      setScores((list) => [...list.filter((p) => p.ts >= cut()), sc]);
+    };
+    const onAlert = (a: Alert) => {
+      if (a.deviceId === deviceId) load().catch(() => {});
+    };
+    s.on('reading', onReading);
+    s.on('score', onScore);
+    s.on('alert', onAlert);
+    const t = setInterval(() => load().catch(() => {}), live ? 120_000 : 30_000);
+    return () => { clearInterval(t); s.off('reading', onReading); s.off('score', onScore); s.off('alert', onAlert); };
+  }, [deviceId, rangeMs, live, load]);
+
+  return { readings, scores, alerts, stats, loading, reload: load };
+}

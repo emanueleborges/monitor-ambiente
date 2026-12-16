@@ -1,0 +1,91 @@
+# Regras de alerta. Aparecem em http://<ip-do-pi>:9090/alerts e nos painéis do Grafana.
+groups:
+  - name: camada7-http
+    rules:
+      - alert: ApiTaxaDeErroAlta
+        expr: |
+          sum(rate(envmon_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(envmon_http_requests_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Mais de 5% das requisições da API estão falhando (5xx)"
+
+      - alert: ApiLenta
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(envmon_http_request_duration_seconds_bucket[5m]))) > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "p95 da API acima de 500 ms há 10 minutos"
+
+      - alert: PossivelAbusoNaApi
+        expr: sum(rate(envmon_http_requests_total{status="429"}[5m])) > 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Requisições sendo barradas pelo limite de taxa (robô ou abuso?)"
+
+      - alert: MuitosErros4xx
+        expr: sum(rate(envmon_http_requests_total{status=~"4..", status!="429"}[5m])) > 2
+        for: 10m
+        labels: { severity: info }
+        annotations:
+          summary: "Muitas requisições inválidas (4xx): cliente com bug ou varredura"
+
+  - name: ingestao-e-ia
+    rules:
+      - alert: SensorSilencioso
+        expr: time() - envmon_device_last_seen_timestamp_seconds > 60
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Sensor {{ $labels.device }} sem enviar dados há mais de 1 minuto"
+
+      - alert: BrokerMqttDesconectado
+        expr: envmon_mqtt_connected == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Backend sem conexão com o broker MQTT"
+
+      - alert: ServicoDeIAForaDoAr
+        expr: up{job="inference"} == 0 or envmon_inference_mqtt_connected == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Serviço de IA parado ou sem conexão com o broker"
+
+      - alert: MensagensMqttInvalidas
+        expr: sum(rate(envmon_mqtt_invalid_messages_total[5m])) > 0.1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Mensagens MQTT malformadas chegando (firmware com bug ou publicador estranho)"
+
+      - alert: AnomaliaNoAmbiente
+        expr: increase(envmon_alerts_opened_total[5m]) > 0
+        labels: { severity: info }
+        annotations:
+          summary: "A IA abriu um incidente em {{ $labels.device }}"
+
+  - name: assistente
+    rules:
+      - alert: AssistenteLento
+        expr: histogram_quantile(0.95, sum by (le) (rate(envmon_assistant_first_token_seconds_bucket[30m]))) > 20
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "O assistente leva mais de 20 s para começar a responder (rode scripts/audit-assistant.sh)"
+
+      - alert: AssistenteRecarregandoModelo
+        expr: increase(envmon_assistant_cold_starts_total[1h]) > 2
+        labels: { severity: warning }
+        annotations:
+          summary: "O modelo está sendo recarregado do disco com frequência (falta de RAM ou keep_alive curto)"
+
+      - alert: AssistenteRaciocinioEscondido
+        expr: increase(envmon_assistant_thinking_responses_total[1h]) > 0
+        labels: { severity: info }
+        annotations:
+          summary: "O modelo está gerando raciocínio escondido, o que deixa as respostas lentas"

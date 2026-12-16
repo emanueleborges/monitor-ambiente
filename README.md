@@ -1,0 +1,302 @@
+# EnvMon AI — monitor de ambiente com IA na borda
+
+**ESP32-C3 + BME280 → MQTT → Raspberry Pi 5 rodando um detector de anomalias (LiteRT int8) → API NestJS → painel React na tela touch de 7".**
+
+Sem nuvem: os dados nunca saem da sua rede, e a IA roda no próprio Raspberry Pi.
+
+![Painel na tela grande](docs/dashboard-desktop.png)
+
+<p align="center"><img src="docs/dashboard-pi7.png" width="560" alt="Painel na tela touch de 7 polegadas do Raspberry Pi"></p>
+
+> 🇺🇸 **TL;DR (English):** low-cost indoor environment monitor. An ESP32-C3 streams temperature, humidity and pressure over MQTT; a 15 KB int8 autoencoder (LiteRT) on a Raspberry Pi 5 scores every reading for anomalies in ~0.1 ms; a NestJS API stores everything in SQLite and pushes live updates to a React dashboard over Socket.IO. A local 2B-parameter LLM (Ollama) answers questions about incidents in Portuguese, grounded on backend-computed facts. Layer-7 observability (Prometheus, Grafana, request IDs, rate limiting). One `docker compose up` on the Pi.
+
+---
+
+## O que ele faz
+
+- **Mede** temperatura, umidade e pressão a cada 5 s, com um ou vários sensores ESP32-C3.
+- **Detecta anomalias com IA na borda.** Um autoencoder aprende o padrão normal do ambiente e avisa quando algo foge dele: porta aberta, equipamento esquentando a sala, leitura espúria, falha do sensor.
+- **Explica o alerta:** diz qual grandeza causou o desvio ("padrão anormal de umidade").
+- **Mostra tudo ao vivo** num painel feito para a tela touch de 7" do Pi, que também funciona em qualquer navegador da rede e pode ser instalado como app (PWA).
+- **Guarda o histórico** (30 dias por padrão) e **exporta CSV** para retreinar o modelo com os dados do *seu* ambiente.
+
+## Números do modelo
+
+| | |
+|---|---|
+| Tamanho | **15 KB** (pesos e ativações em int8) |
+| Tempo por inferência | **~0,1 ms** (1 thread de CPU) |
+| Detecção, em teste com 40 anomalias injetadas | **40/40** (picos, porta aberta, aquecedor, falha de pressão) |
+| Tempo mediano até o alerta | **15 s** |
+| Falsos alarmes em dados limpos | **≤ 1 por dia** |
+
+*Medido com dados sintéticos (`ml/train.py`). Com dados reais, retreine e confira os números que o script imprime.*
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+  subgraph Sensores
+    S1[ESP32-C3 + BME280<br/>sala]
+    S2[ESP32-C3 + BME280<br/>quarto]
+  end
+  subgraph Pi[Raspberry Pi 5 — docker compose]
+    B[(Mosquitto<br/>MQTT)]
+    I[Inferência<br/>Python + LiteRT int8]
+    API[Backend NestJS<br/>SQLite · REST · Socket.IO]
+    D[Painel React<br/>nginx]
+  end
+  T[Tela touch 7''<br/>Chromium quiosque]
+  N[Navegador / celular<br/>na rede]
+
+  S1 -- envmon/sala/telemetry --> B
+  S2 -- envmon/quarto/telemetry --> B
+  B --> I
+  I -- envmon/+/anomaly --> B
+  B --> API
+  API <--> D
+  D --> T
+  D --> N
+  L[Ollama<br/>Qwen 3.5 2B local] <-- contexto + pergunta --> API
+```
+
+**Como a IA decide.** A cada leitura, o serviço monta um vetor com o último minuto (12 leituras) de cada grandeza em três "visões": o valor, a variação entre leituras e o desvio em relação à média dos 10 minutos anteriores. O autoencoder tenta reconstruir esse vetor. O que é normal ele reconstrói bem; o que é estranho, não. Se o erro passa do limiar (calibrado no percentil 99,9 do erro normal) por duas leituras seguidas, abre um incidente. A referência de 10 minutos só aceita leituras consideradas normais, então o alerta termina assim que o ambiente volta ao normal. Duas regras fixas cobrem falhas de sensor: valor fisicamente impossível e leitura congelada.
+
+## Assistente com IA generativa local
+
+Pergunte ao EnvMon em português: *"Por que deu o último alerta?"*, *"Resumo das últimas 24 horas"*, *"O que mudou na última hora?"*. Um modelo de linguagem pequeno (**Qwen 3.5 2B**, via [Ollama](https://ollama.com)) roda **no próprio Raspberry Pi 5**, e nem as perguntas nem os dados saem da sua rede.
+
+<p align="center"><img src="docs/assistente-pi7.png" width="560" alt="Assistente na tela de 7 polegadas"></p>
+
+**Como ele evita inventar coisas.** Modelos de 1–3B erram quando precisam buscar ou calcular sozinhos. Por isso o backend faz a parte exata: consulta o SQLite, calcula mínimos, máximos e médias, mede quanto durou cada incidente e compara "durante" com "nos 10 minutos antes". O modelo recebe esse resumo pronto, com a instrução de usar **só esses dados** e de deixar claro quando uma causa é hipótese. O texto exato que o modelo recebe fica em `GET /api/assistant/context?deviceId=sala`.
+
+- **Streaming:** a resposta aparece palavra por palavra (Server-Sent Events, sem buffer no nginx).
+- **Toque:** perguntas rápidas em botões, para a tela de 7", e um botão **Explicar** em cada incidente.
+- **Proteção:** uma pergunta por vez (a CPU do Pi é uma só), limite de 10 perguntas/min por IP e perguntas de no máximo 300 caracteres.
+- **Métricas:** tempo até a primeira palavra, duração, tokens/s e resultado de cada pergunta (`envmon_assistant_*`).
+
+### Ativar (Pi 5 com 8 GB)
+
+```bash
+bash scripts/setup-assistant.sh
+```
+
+O script sobe o Ollama, baixa o modelo (~2 GB, uma vez só) e o deixa carregado na memória. Para trocar de modelo, mude `ASSISTANT_MODEL` no `.env` e rode o script de novo. `qwen2.5:1.5b` é mais rápido; `llama3.2:3b` é mais lento e um pouco melhor.
+
+### Assistente lento? Faça a auditoria
+
+```bash
+bash scripts/audit-assistant.sh
+```
+
+O script verifica o Pi (temperatura, desaceleração por calor ou fonte fraca, RAM, swap, disco), os contêineres e o Ollama. Depois roda um benchmark com o contexto real e separa o tempo de cada resposta em três etapas:
+
+| Etapa | O que é | Como reduzir |
+|---|---|---|
+| **Carregar o modelo** | ler ~2 GB do cartão SD para a RAM | modelo sempre carregado (`ASSISTANT_KEEP_ALIVE=-1`, padrão) e aquecimento quando o backend sobe |
+| **Ler o prompt** (*prefill*) | o modelo processar as regras e os dados antes da 1ª palavra | as regras ficam no cache entre perguntas; só 3 incidentes entram no contexto |
+| **Escrever a resposta** | gerar token a token | respostas curtas (`ASSISTANT_NUM_PREDICT=220`) ou um modelo menor (`qwen2.5:1.5b`) |
+
+O relatório termina com um diagnóstico (ex.: "CALOR: a CPU já foi desacelerada", "RACIOCÍNIO ESCONDIDO", "GARGALO: escrever a resposta") e é salvo em `audit-assistant-<data>.txt`. O painel também mostra essa divisão embaixo de cada resposta, e o Grafana tem uma seção do assistente com alertas de lentidão e de recarga do modelo.
+
+## Observabilidade da camada 7
+
+A camada 7 do modelo OSI é a de aplicação: HTTP, a API REST, o WebSocket do painel e as mensagens MQTT. Tudo o que entra e sai nela é medido, registrado e protegido:
+
+| Pilar | Como está implementado |
+|---|---|
+| **Métricas** | Taxa, erros e latência (p50/p95/p99) **por rota e por status**, painéis conectados, mensagens MQTT por tipo e rejeitadas, sensores ativos, memória e *event loop* do Node, tempo de inferência e resultados da IA. Formato Prometheus (`prom-client` no NestJS, `prometheus_client` na IA). |
+| **Logs estruturados** | Uma linha JSON por evento no nginx, no backend e na IA. Erros 5xx saem como `error`, 4xx como `warn`. |
+| **Rastreamento de requisições** | O nginx gera um `X-Request-Id`, repassa ao backend e devolve ao navegador. O **mesmo id** aparece no log do nginx e no do backend. |
+| **Painel em tempo real** | Grafana com o painel *EnvMon AI · Observabilidade da camada 7*, já provisionado: API, ingestão MQTT, IA e sensores, com os incidentes da IA marcados nos gráficos. |
+| **Proteção (o papel de um WAF)** | Limite de taxa e de conexões por IP no nginx (e de novo no backend), timeouts contra conexões lentas (*slowloris*), bloqueio de varreduras (`.env`, `.php`, `wp-admin`...), API **somente leitura** (outros métodos → 403), corpo máximo de 16 KB, cabeçalhos de segurança (CSP, `X-Frame-Options`, `nosniff`...) e `/api/metrics` invisível de fora. |
+| **Alertas** | Regras no Prometheus: taxa de erro alta, API lenta, possível abuso (429), excesso de 4xx, sensor silencioso, broker desconectado, IA fora do ar, mensagens MQTT malformadas e incidente aberto pela IA. |
+
+### Como usar
+
+```bash
+docker compose --profile observability up -d
+```
+
+- **Grafana:** `http://<ip-do-pi>:3001` (usuário `admin`, senha em `GRAFANA_PASSWORD` no `.env`)
+- **Prometheus e alertas:** `http://<ip-do-pi>:9090/alerts`
+- **Seguir uma requisição de ponta a ponta:** pegue o `X-Request-Id` da resposta (DevTools → Network) e procure nos logs:
+  ```bash
+  docker compose logs dashboard backend | grep <request-id>
+  ```
+- **Só os erros do backend**, com `jq`:
+  ```bash
+  docker compose logs --no-log-prefix backend | jq -c 'select(.level=="error" or .level=="warn")'
+  ```
+
+Prometheus e Grafana juntos usam cerca de 300–400 MB de RAM, o que cabe num Pi 5 de 2 GB. Os dados do Prometheus ficam limitados a 15 dias e 2 GB, para proteger o cartão SD.
+
+> **Fora do escopo, de propósito:** TLS (o tráfego fica na rede de casa; para acesso externo, use uma VPN como Tailscale ou um proxy com HTTPS na frente) e rastreamento distribuído com OpenTelemetry (pesado demais para o Pi; o `X-Request-Id` cobre a correlação aqui).
+
+## Hardware
+
+| Item | Observação |
+|---|---|
+| Raspberry Pi 5 (2 GB ou mais) | com fonte oficial de 27 W (5 V / 5 A) |
+| Cartão microSD de 32 GB ou mais | com Raspberry Pi OS (64-bit) |
+| Tela touch de 7" (opcional) | o painel também abre em qualquer navegador |
+| ESP32-C3 (ex.: Super Mini, ESP32-C3FH4) | um por ambiente monitorado |
+| Módulo BME280 (I2C) | **BME**280, não BMP280 (o BMP não mede umidade) |
+
+### Ligação BME280 → ESP32-C3 Super Mini
+
+| BME280 | ESP32-C3 |
+|---|---|
+| VIN / VCC | 3V3 |
+| GND | GND |
+| SDA | GPIO 8 |
+| SCL | GPIO 9 |
+
+O firmware procura o sensor nos endereços `0x76` e `0x77` automaticamente.
+
+## Como rodar
+
+### 1. Raspberry Pi
+
+Grave o **Raspberry Pi OS (64-bit)** com o Raspberry Pi Imager (ative o SSH e configure o Wi-Fi nas opções). Depois, no Pi:
+
+```bash
+git clone https://github.com/<seu-usuario>/env-monitor-ai.git
+cd env-monitor-ai
+bash scripts/setup-pi.sh      # instala o Docker na 1ª vez; rode de novo depois de reiniciar a sessão
+```
+
+O painel fica em `http://<ip-do-pi>` (ou `http://<hostname>.local`).
+
+**Sem sensor ainda?** Suba sensores simulados:
+
+```bash
+docker compose --profile demo up -d simulator
+```
+
+**Tela de 7" em tela cheia ao ligar:**
+
+```bash
+bash scripts/kiosk.sh && sudo reboot
+```
+
+> A IA precisa de ~11 minutos de leituras de um sensor antes da primeira análise (10 min de referência + 1 min de janela). Até lá, o card da IA mostra "Aquecendo".
+
+### Atualizar uma instalação existente
+
+Copie o zip novo para o Pi (`scp env-monitor-ai.zip ia@raspberrypi.local:~/Downloads/`) e, no Pi:
+
+```bash
+cd ~/Downloads
+unzip -o -q env-monitor-ai.zip -d /tmp/envmon-novo
+bash /tmp/envmon-novo/env-monitor-ai/scripts/update-pi.sh ~/Downloads/env-monitor-ai.zip ~/Downloads/env-monitor-ai
+```
+
+O script faz backup da pasta atual e mantém o `.env`, o `config.h` do firmware, um modelo retreinado com os seus dados e todos os dados nos volumes do Docker.
+
+### 2. Firmware do ESP32-C3 ([PlatformIO](https://platformio.org/))
+
+```bash
+cd firmware
+cp include/config.example.h include/config.h   # preencha Wi-Fi, IP do Pi e DEVICE_ID
+pio run -t upload
+pio device monitor
+```
+
+Use um `DEVICE_ID` diferente para cada sensor (`sala`, `quarto`, `laboratorio`...). Eles aparecem sozinhos no painel.
+
+### 3. Retreinar com os seus dados (recomendado depois de 3+ dias coletando)
+
+O modelo que vem no repositório foi treinado com dados sintéticos. Ele funciona, mas fica muito melhor com dados do seu ambiente. Rode o treino no Mac ou PC:
+
+```bash
+cd ml
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-train.txt
+curl -o dados.csv "http://<ip-do-pi>/api/readings/export.csv?deviceId=sala"
+python train.py --csv dados.csv
+scp models/* <usuario>@<ip-do-pi>:~/env-monitor-ai/ml/models/
+ssh <usuario>@<ip-do-pi> "cd env-monitor-ai && docker compose restart inference"
+```
+
+O script mostra o limiar escolhido, o erro do modelo int8 em comparação com o original e, nos dados sintéticos, a taxa de detecção.
+
+## Desenvolvimento local (sem Pi)
+
+```bash
+docker run -d -p 1883:1883 eclipse-mosquitto:2 mosquitto -c /mosquitto-no-auth.conf
+cd backend && npm install && npm run dev                       # API em :3000
+cd ml && pip install -r requirements.txt && python service.py  # IA
+cd ml && python simulate.py --speed 10 --anomaly-every 60      # sensores simulados, 10x mais rápido
+cd dashboard && npm install && npm run dev                     # painel em :5173
+```
+
+No simulador, digite `s` (pico), `p` (porta aberta), `h` (aquecedor) ou `g` (falha de pressão) e Enter para provocar uma anomalia na hora.
+
+## Referência
+
+### Tópicos MQTT
+
+| Tópico | Quem publica | Conteúdo |
+|---|---|---|
+| `envmon/<id>/telemetry` | ESP32-C3 | `{"deviceId","seq","temperature","humidity","pressure","rssi","uptimeMs"}` |
+| `envmon/<id>/status` | ESP32-C3 (retido + Last Will) | `online` / `offline` |
+| `envmon/<id>/anomaly` | serviço de IA | `{"score","threshold","isAnomaly","source","reason","components",...}` |
+| `envmon/_inference/status` | serviço de IA (retido) | versão, tamanho e limiar do modelo |
+
+### API REST
+
+| Rota | Descrição |
+|---|---|
+| `GET /api/health` | status do broker, do modelo e contadores |
+| `GET /api/devices` | sensores com última leitura, pontuação e incidente aberto |
+| `GET /api/readings?deviceId&from&to&points` | série temporal agregada (máx. `points` pontos) |
+| `GET /api/scores?deviceId&from&to&points` | pontuação da IA no tempo |
+| `GET /api/alerts?deviceId&limit` | incidentes (início, fim, motivo, pico) |
+| `GET /api/stats?deviceId&hours` | mínimo, máximo e média no período |
+| `GET /api/readings/export.csv?deviceId&from&to` | exportação para retreino |
+| `GET /api/assistant/ask?deviceId&q` | pergunta ao assistente; resposta em streaming (SSE: `token`, `done`, `error`) |
+| `GET /api/assistant/status` | Ollama no ar? modelo baixado? ocupado? |
+| `GET /api/assistant/context?deviceId` | o texto exato que o modelo recebe |
+| `GET /api/metrics` | métricas Prometheus (só dentro da rede do Docker; o nginx bloqueia de fora) |
+
+Eventos Socket.IO: `reading`, `score`, `alert`, `device`, `inference`.
+
+### Estrutura
+
+```
+firmware/    ESP32-C3 (Arduino/PlatformIO): BME280 -> MQTT, reconexão, Last Will
+ml/          features, gerador sintético, treino + export LiteRT int8, serviço de inferência, simulador
+backend/     NestJS: ingestão MQTT, SQLite (node:sqlite), REST, Socket.IO, métricas, rate limit, assistente (Ollama)
+dashboard/   React + Vite + Recharts, PWA, layout para 800x480; nginx com proteção L7
+observability/  Prometheus (coleta + alertas) e Grafana (datasource e painel provisionados)
+scripts/     setup do Pi e modo quiosque
+```
+
+## Segurança
+
+O broker vem aceitando conexões sem senha, o que é prático para testar na rede de casa. Para exigir senha:
+
+```bash
+docker run --rm -v "$PWD/mosquitto:/m" eclipse-mosquitto:2 mosquitto_passwd -c -b /m/passwd envmon SUA_SENHA
+```
+
+1. Em `mosquitto/mosquitto.conf`, troque `allow_anonymous true` por `false` e descomente a linha `password_file`.
+2. No `docker-compose.yml`, use `MQTT_URL: mqtt://envmon:SUA_SENHA@mosquitto:1883` nos serviços `inference`, `backend` e `simulator`.
+3. No firmware, preencha `MQTT_USER` e `MQTT_PASSWORD` em `include/config.h`.
+4. `docker compose up -d`
+
+Não exponha as portas 80 e 1883 para a internet sem TLS e autenticação.
+
+## Próximos passos
+
+- [ ] Notificação no Telegram quando abrir um incidente
+- [ ] Retreino automático semanal no próprio Pi
+- [ ] TinyML também no ESP32-C3 (alertas mesmo sem o Pi)
+- [ ] Mais sensores: CO₂ (SCD40), material particulado (PMS5003)
+- [ ] Alertmanager para enviar os alertas do Prometheus ao Telegram
+- [ ] Rastreamento com OpenTelemetry (backend → IA via MQTT)
+
+## Licença
+
+[MIT](LICENSE)

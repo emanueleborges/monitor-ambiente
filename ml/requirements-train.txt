@@ -1,0 +1,3 @@
+# Treino (rode no Mac/PC). No Mac Apple Silicon, "tensorflow" já funciona nativamente.
+-r requirements.txt
+tensorflow>=2.16
