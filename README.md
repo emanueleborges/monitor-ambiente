@@ -161,7 +161,7 @@ O firmware procura o sensor nos endereços `0x76` e `0x77` automaticamente.
 Grave o **Raspberry Pi OS (64-bit)** com o Raspberry Pi Imager (ative o SSH e configure o Wi-Fi nas opções). Depois, no Pi:
 
 ```bash
-git clone https://github.com/<seu-usuario>/env-monitor-ai.git
+git clone https://github.com/emanueleborges/monitor-ambiente.git
 cd env-monitor-ai
 bash scripts/setup-pi.sh      # instala o Docker na 1ª vez; rode de novo depois de reiniciar a sessão
 ```
