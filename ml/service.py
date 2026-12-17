@@ -6,7 +6,7 @@ Publica envmon/<device>/anomaly   a cada leitura, com a pontuação do modelo
 
 Variáveis de ambiente:
   MQTT_URL     mqtt://mosquitto:1883     (aceita mqtt://usuario:senha@host:porta)
-  MODEL_DIR    ./models
+  MODEL_DIRS   /models:/app/models   (a primeira pasta com modelo vence; /models é o retreinado no Pi)
   METRICS_PORT 9101   (métricas Prometheus em http://inference:9101/metrics)
 """
 from __future__ import annotations
@@ -53,6 +53,8 @@ M_THRESHOLD = Gauge("envmon_inference_threshold", "Limiar do modelo carregado")
 M_MQTT = Gauge("envmon_inference_mqtt_connected", "1 se conectado ao broker")
 M_MODEL = Gauge("envmon_inference_model_info", "Modelo carregado (valor sempre 1)", ["version", "source"])
 M_MODEL_BYTES = Gauge("envmon_inference_model_bytes", "Tamanho do modelo LiteRT em bytes")
+M_TRAINED = Gauge("envmon_inference_model_trained_timestamp_seconds", "Quando o modelo ativo foi treinado (epoch)")
+M_RELOADS = Counter("envmon_inference_model_reloads_total", "Trocas de modelo sem reiniciar", ["result"])
 
 LABELS = {"temperature": "temperatura", "humidity": "umidade", "pressure": "pressão"}
 
@@ -158,6 +160,68 @@ class JsonFormatter(logging.Formatter):
                            "context": record.name, "message": record.getMessage()}, ensure_ascii=False)
 
 
+def resolve_model_dir(dirs: list[Path]) -> Path:
+    """Primeira pasta com um modelo completo. Padrão: /models (retreinado no Pi) e depois o do repositório."""
+    for d in dirs:
+        if (d / "meta.json").exists() and (d / "model.tflite").exists():
+            return d
+    raise SystemExit(f"nenhum modelo encontrado em {', '.join(map(str, dirs))}")
+
+
+class ModelHolder:
+    """Guarda o detector ativo e troca por um modelo novo sem reiniciar o serviço.
+    O histórico de leituras de cada sensor (valores crus) é reaproveitado: não há novo aquecimento."""
+
+    def __init__(self, dirs: list[Path]):
+        self.dirs = dirs
+        self.dir = resolve_model_dir(dirs)
+        self.det = Detector(self.dir)
+        self.stamp = self._stamp(self.dir)
+        self._publish_metrics()
+
+    @staticmethod
+    def _stamp(d: Path) -> tuple[str, float]:
+        return str(d), (d / "meta.json").stat().st_mtime
+
+    def _publish_metrics(self) -> None:
+        m = self.det.meta
+        M_THRESHOLD.set(self.det.threshold)
+        M_MODEL.clear()
+        M_MODEL.labels(m["version"], m["source"]).set(1)
+        M_MODEL_BYTES.set(m["model_bytes"])
+        M_TRAINED.set(m.get("trained_at", 0))
+
+    def check(self) -> bool:
+        """Recarrega se a pasta ativa ou o meta.json mudou. Retorna True se trocou de modelo."""
+        try:
+            d = resolve_model_dir(self.dirs)
+            stamp = self._stamp(d)
+        except (SystemExit, OSError):
+            return False
+        if stamp == self.stamp:
+            return False
+        try:
+            new = Detector(d)
+        except (SystemExit, OSError, ValueError, KeyError) as e:
+            log.error("modelo novo em %s inválido, mantendo o atual: %s", d, e)
+            self.stamp = stamp  # não tenta de novo o mesmo arquivo a cada ciclo
+            M_RELOADS.labels("error").inc()
+            return False
+        new.devices = self.det.devices
+        old = self.det.meta["version"]
+        self.det, self.dir, self.stamp = new, d, stamp
+        self._publish_metrics()
+        M_RELOADS.labels("ok").inc()
+        log.info("modelo trocado sem reiniciar: %s -> %s (%s)", old, new.meta["version"], new.meta["source"])
+        return True
+
+    def status(self) -> dict:
+        m = self.det.meta
+        return {"online": True, "modelVersion": m["version"], "threshold": self.det.threshold,
+                "window": self.det.window, "modelBytes": m["model_bytes"], "source": m["source"],
+                "trainedAt": m.get("trained_at"), "warmupSeconds": self.det.history * self.det.interval}
+
+
 def main() -> None:
     handler = logging.StreamHandler()
     if os.getenv("LOG_FORMAT", "text") == "json":
@@ -166,20 +230,22 @@ def main() -> None:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), handlers=[handler])
     url = urlparse(os.getenv("MQTT_URL", "mqtt://localhost:1883"))
-    model_dir = Path(os.getenv("MODEL_DIR", Path(__file__).parent / "models"))
+    default_dirs = os.getenv("MODEL_DIR", str(Path(__file__).parent / "models"))
+    dirs = [Path(p) for p in os.getenv("MODEL_DIRS", default_dirs).split(":") if p]
 
-    det = Detector(model_dir)
+    holder = ModelHolder(dirs)
     start_http_server(int(os.getenv("METRICS_PORT", 9101)))
-    M_THRESHOLD.set(det.threshold)
-    M_MODEL.labels(det.meta["version"], det.meta["source"]).set(1)
-    M_MODEL_BYTES.set(det.meta["model_bytes"])
-    log.info("modelo %s carregado (%d bytes, limiar %.4f, janela %d)",
-             det.meta["version"], det.meta["model_bytes"], det.threshold, det.window)
+    det = holder.det
+    log.info("modelo %s carregado de %s (%d bytes, limiar %.4f, janela %d)",
+             det.meta["version"], holder.dir, det.meta["model_bytes"], det.threshold, det.window)
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"envmon-inference-{os.getpid()}")
     if url.username:
         client.username_pw_set(url.username, url.password)
     client.will_set("envmon/_inference/status", json.dumps({"online": False}), qos=1, retain=True)
+
+    def publish_status(c):
+        c.publish("envmon/_inference/status", json.dumps(holder.status()), qos=1, retain=True)
 
     def on_connect(c, _u, _f, rc, _p):
         if rc.is_failure:
@@ -188,19 +254,23 @@ def main() -> None:
         log.info("conectado em %s:%s", url.hostname, url.port or 1883)
         M_MQTT.set(1)
         c.subscribe("envmon/+/telemetry", qos=0)
-        status = {"online": True, "modelVersion": det.meta["version"], "threshold": det.threshold,
-                  "window": det.window, "modelBytes": det.meta["model_bytes"], "source": det.meta["source"]}
-        status["warmupSeconds"] = det.history * det.interval
-        c.publish("envmon/_inference/status", json.dumps(status), qos=1, retain=True)
+        publish_status(c)
 
     in_alert: dict[str, bool] = {}
+    last_check = [time.monotonic()]
+    reload_every = float(os.getenv("MODEL_RELOAD_CHECK_S", 30))
 
     def on_message(c, _u, msg):
+        # Verifica modelo novo aqui mesmo (mesma thread do processamento: sem corrida entre leitura e troca).
+        if time.monotonic() - last_check[0] > reload_every:
+            last_check[0] = time.monotonic()
+            if holder.check():
+                publish_status(c)
         try:
             device = msg.topic.split("/")[1]
             reading = json.loads(msg.payload)
             t0 = time.perf_counter()
-            result = det.process(device, reading)
+            result = holder.det.process(device, reading)
             elapsed = time.perf_counter() - t0
             M_INFER.observe(elapsed)
             if result is None:
