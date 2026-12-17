@@ -4,7 +4,7 @@ import { config } from '../config';
 import { MetricsService } from '../observability/metrics.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { StorageService } from '../storage/storage.service';
-import { Alert } from '../storage/types';
+import { Alert, SecurityEvent } from '../storage/types';
 
 /** Escapa texto para o modo HTML do Telegram. */
 export const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -13,6 +13,7 @@ const HELP = [
   '<b>EnvMon AI</b>, comandos:',
   '/status: leituras atuais de todos os sensores',
   '/incidentes: últimos incidentes',
+  '/seguranca: eventos de segurança das últimas 24 h',
   '/pergunte &lt;texto&gt;: pergunta ao assistente (ex.: /pergunte por que deu o último alerta?)',
   'Ou mande a pergunta direto, sem comando.',
 ].join('\n');
@@ -29,6 +30,8 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
   private readonly log = new Logger(TelegramService.name);
   private readonly messageByAlert = new Map<number, number>(); // id do incidente -> id da mensagem
   private readonly lastOpenNotice = new Map<string, number>(); // sensor -> último aviso (anti-spam)
+  private readonly lastSecurityNotice = new Map<string, number>(); // origem:tipo:sensor -> último aviso
+  private readonly suppressedSecurity = new Map<string, number>(); // quantos eventos iguais ficaram sem aviso
   private polling = false;
   private pollAbort?: AbortController;
   private offset = 0;
@@ -230,6 +233,7 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
     if (cmd === '/start' || cmd === '/ajuda' || cmd === '/help') return void this.send('command', HELP);
     if (cmd === '/status') return void this.send('command', this.statusText());
     if (cmd === '/incidentes') return void this.send('command', this.alertsText());
+    if (cmd === '/seguranca' || cmd === '/segurança') return void this.send('command', this.securityText());
     if (cmd === '/pergunte' || cmd === null) {
       if (!arg) return void this.send('command', 'Escreva a pergunta depois do comando. Ex.: /pergunte está tudo normal?');
       const devices = this.storage.devices();
@@ -259,6 +263,54 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
         return r ? `${head}\n🌡️ ${fmt(r.temperature)} °C · 💧 ${fmt(r.humidity, 0)} % · 🧭 ${fmt(r.pressure)} hPa` : head;
       })
       .join('\n\n') + model;
+  }
+
+  /**
+   * Aviso de segurança (assinatura rejeitada ou detecção do IDS). No máximo um aviso por
+   * origem + tipo + sensor no intervalo anti-spam; os repetidos entram como contagem no próximo.
+   */
+  async notifySecurity(ev: SecurityEvent): Promise<boolean> {
+    if (!this.enabled) return false;
+    const key = `${ev.source}:${ev.kind}:${ev.deviceId ?? '-'}`;
+    const last = this.lastSecurityNotice.get(key) ?? 0;
+    if (ev.ts - last < config.telegramCooldownMs) {
+      this.suppressedSecurity.set(key, (this.suppressedSecurity.get(key) ?? 0) + 1);
+      return false;
+    }
+    this.lastSecurityNotice.set(key, ev.ts);
+    const repeated = this.suppressedSecurity.get(key) ?? 0;
+    this.suppressedSecurity.delete(key);
+    const info = SECURITY_TEXT[ev.kind] ?? { icon: '🛡️', title: ev.kind };
+    const action =
+      ev.action === 'rejected' ? 'Mensagem descartada.' : ev.action === 'allowed' ? 'Aceita (modo monitor): ative o modo enforce.' : '';
+    const d = ev.detail ?? {};
+    const extra = [
+      d.ip ? `IP ${esc(d.ip)}` : '',
+      d.clientId ? `cliente ${esc(String(d.clientId).slice(0, 60))}` : '',
+      d.username ? `usuário ${esc(d.username)}` : '',
+      typeof d.count === 'number' ? `${d.count} no último minuto` : '',
+      typeof d.score === 'number' ? `pontuação ${fmt(d.score as number, 2)}` : '',
+      Array.isArray(d.top) && d.top.length ? `mais fora do normal: ${esc((d.top as string[]).join(', '))}` : '',
+    ].filter(Boolean);
+    const text = [
+      `${info.icon} <b>Segurança: ${esc(info.title)}</b>${ev.deviceId ? ` em <b>${esc(ev.deviceId)}</b>` : ''}`,
+      extra.join(' · '),
+      action,
+      repeated ? `(+${repeated} eventos iguais desde o último aviso)` : '',
+      config.dashboardUrl ? `${esc(config.dashboardUrl)}/#seguranca` : '',
+    ].filter(Boolean).join('\n');
+    return (await this.send('security', text)) != null;
+  }
+
+  private securityText(): string {
+    const since = Date.now() - 86_400_000;
+    const summary = this.storage.securitySummary(since);
+    if (!summary.length) return '🛡️ Nenhum evento de segurança nas últimas 24 h.';
+    const lines = summary.slice(0, 12).map((r) => {
+      const info = SECURITY_TEXT[r.kind] ?? { icon: '🛡️', title: r.kind };
+      return `${info.icon} ${esc(info.title)}: <b>${r.count}</b> (último ${time(r.lastTs)})`;
+    });
+    return `🛡️ <b>Segurança, últimas 24 h</b>\n${lines.join('\n')}`;
   }
 
   private alertsText(): string {
@@ -294,3 +346,20 @@ function duration(ms: number) {
   const m = Math.round(ms / 60000);
   return m < 1 ? `${Math.max(1, Math.round(ms / 1000))} s` : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
+
+/** Nome amigável de cada tipo de evento de segurança. */
+export const SECURITY_TEXT: Record<string, { icon: string; title: string }> = {
+  unknown_device: { icon: '❓', title: 'sensor desconhecido' },
+  missing_signature: { icon: '✍️', title: 'mensagem sem assinatura' },
+  bad_signature: { icon: '🚫', title: 'assinatura inválida (mensagem forjada ou alterada)' },
+  device_mismatch: { icon: '🎭', title: 'sensor se passando por outro' },
+  replay: { icon: '🔁', title: 'mensagem antiga repetida (replay)' },
+  malformed: { icon: '🧩', title: 'mensagem malformada' },
+  brute_force: { icon: '🔑', title: 'tentativas de senha no broker' },
+  connection_storm: { icon: '🌪️', title: 'excesso de conexões no broker' },
+  flood: { icon: '🌊', title: 'sensor mandando mensagens demais' },
+  new_client: { icon: '🆕', title: 'cliente novo no broker' },
+  new_ip: { icon: '📍', title: 'IP novo conectando no broker' },
+  acl_denied: { icon: '⛔', title: 'tentativa de publicar em tópico proibido' },
+  anomaly: { icon: '🧠', title: 'tráfego MQTT fora do padrão (IA)' },
+};

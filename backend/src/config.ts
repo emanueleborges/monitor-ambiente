@@ -1,6 +1,21 @@
 export const config = {
   port: Number(process.env.PORT ?? 3000),
   mqttUrl: process.env.MQTT_URL ?? 'mqtt://localhost:1883',
+  /** Usuário/senha do broker (modo seguro). Senha vazia = conexão anônima. */
+  mqttUsername: process.env.MQTT_USERNAME ?? '',
+  mqttPassword: process.env.MQTT_PASSWORD ?? '',
+  /**
+   * Assinatura HMAC das leituras:
+   *  off      aceita tudo (padrão, para começar sem configurar nada);
+   *  monitor  aceita tudo, mas registra e avisa o que viria sem assinatura válida;
+   *  enforce  descarta mensagens sem assinatura válida ou repetidas.
+   */
+  signatureMode: (['off', 'monitor', 'enforce'].includes(process.env.SIGNATURE_MODE ?? '') ? process.env.SIGNATURE_MODE : 'off') as
+    | 'off'
+    | 'monitor'
+    | 'enforce',
+  /** JSON { "sala": "<64 hex>", ... } gerado por scripts/setup-mqtt-security.sh. */
+  deviceKeysFile: process.env.DEVICE_KEYS_FILE ?? './secrets/device-keys.json',
   dbPath: process.env.DB_PATH ?? './data/envmon.db',
   retentionDays: Number(process.env.RETENTION_DAYS ?? 30),
   /** Sem leitura há este tempo, o dispositivo aparece como offline mesmo sem o Last Will. */

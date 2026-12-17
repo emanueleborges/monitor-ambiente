@@ -85,3 +85,23 @@ test('desligado sem token: não chama a API', async () => {
   await flush();
   assert.equal(sent.length, 0);
 });
+
+test('segurança: um aviso por tipo e sensor no intervalo, com a contagem dos repetidos', async () => {
+  const t = new TelegramService(storage, assistant, new MetricsService(), null as any);
+  const ev = (ts: number, extra: object = {}) => ({
+    id: ts, ts, source: 'signature' as const, kind: 'bad_signature', deviceId: 'sala', action: 'rejected' as const, detail: null, ...extra,
+  });
+  const T = Date.now();
+  assert.equal(await t.notifySecurity(ev(T)), true);
+  assert.equal(await t.notifySecurity(ev(T + 1000)), false);
+  assert.equal(await t.notifySecurity(ev(T + 2000)), false);
+  assert.equal(await t.notifySecurity({ ...ev(T + 3000), kind: 'replay' }), true); // outro tipo: avisa
+  assert.equal(await t.notifySecurity(ev(T + 700_000)), true);
+  const texts = sent.filter((s) => s.method === 'sendMessage').map((s) => s.body.text as string);
+  assert.match(texts[0], /assinatura inválida.*sala/s);
+  assert.match(texts[0], /descartada/);
+  assert.match(texts[2], /\+2 eventos iguais/);
+  const ids = await t.notifySecurity({ ...ev(T), source: 'ids', kind: 'brute_force', deviceId: null, action: 'detected', detail: { ip: '10.0.0.<9>', count: 7 } } as any);
+  assert.equal(ids, true);
+  assert.match(sent.at(-1)!.body.text, /IP 10\.0\.0\.&lt;9&gt; · 7 no último minuto/);
+});

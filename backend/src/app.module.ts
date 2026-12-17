@@ -12,6 +12,8 @@ import { HttpObservabilityMiddleware } from './observability/http-observability.
 import { MetricsController } from './observability/metrics.controller';
 import { MetricsService } from './observability/metrics.service';
 import { RealtimeGateway } from './realtime/realtime.gateway';
+import { SecurityController } from './security/security.controller';
+import { SecurityService } from './security/security.service';
 import { StorageService } from './storage/storage.service';
 
 @Module({
@@ -19,7 +21,7 @@ import { StorageService } from './storage/storage.service';
     // Limite por IP na API (segunda barreira; o nginx também limita). Excedeu -> HTTP 429, contado nas métricas.
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: config.rateLimitPerMinute }]),
   ],
-  controllers: [ApiController, MetricsController, AssistantController, AlertmanagerController],
+  controllers: [ApiController, MetricsController, AssistantController, AlertmanagerController, SecurityController],
   providers: [
     MetricsService,
     StorageService,
@@ -27,6 +29,7 @@ import { StorageService } from './storage/storage.service';
     MqttIngestService,
     AssistantService,
     TelegramService,
+    SecurityService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
   ],
 })

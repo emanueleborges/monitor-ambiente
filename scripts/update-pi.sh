@@ -24,7 +24,9 @@ SRC="$TMP/env-monitor-ai"
 [ -f "$DIR/firmware/include/config.h" ] && cp "$DIR/firmware/include/config.h" "$SRC/firmware/include/config.h"
 [ -f "$DIR/LICENSE" ] && ! grep -q '\[SEU NOME\]' "$DIR/LICENSE" && cp "$DIR/LICENSE" "$SRC/LICENSE"
 
-rsync -a --delete --exclude .git --exclude node_modules --exclude dist --exclude "audit-assistant-*.txt" "$SRC/" "$DIR/"
+# secrets/ e mosquitto/passwd: senhas e chaves do modo seguro (nunca vêm no zip, nunca são apagadas)
+rsync -a --delete --exclude .git --exclude node_modules --exclude dist --exclude "audit-assistant-*.txt" \
+  --exclude /secrets/ --exclude /mosquitto/passwd "$SRC/" "$DIR/"
 rm -rf "$TMP"
 
 if [ -f "$DIR/.env" ] && ! grep -q '^ASSISTANT_MODEL=' "$DIR/.env"; then

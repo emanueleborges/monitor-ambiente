@@ -1,7 +1,7 @@
 # EnvMon AI — monitor de ambiente com IA na borda
 
 [![CI](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml/badge.svg)](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml)
-![Testes](https://img.shields.io/badge/testes-58-brightgreen)
+![Testes](https://img.shields.io/badge/testes-78-brightgreen)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-arm64-c51a4a?logo=raspberrypi)
 ![ESP32-C3](https://img.shields.io/badge/ESP32--C3-RISC--V-e7352c?logo=espressif)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue)
@@ -25,6 +25,7 @@ Sem nuvem: os dados nunca saem da sua rede, e a IA roda no próprio Raspberry Pi
 - **Explica o alerta:** diz qual grandeza causou o desvio ("padrão anormal de umidade").
 - **Mostra tudo ao vivo** num painel feito para a tela touch de 7" do Pi, que também funciona em qualquer navegador da rede e pode ser instalado como app (PWA).
 - **Guarda o histórico** (30 dias por padrão) e **exporta CSV** para retreinar o modelo com os dados do *seu* ambiente.
+- **Protege os próprios dados:** cada leitura sai do ESP32 assinada (HMAC-SHA256 + contador contra repetição), o broker exige senha por sensor, e um **IDS com IA** no Pi vigia o tráfego MQTT (força bruta, inundação, clientes novos e padrões fora do normal). Veja [Segurança](#segurança).
 
 ## Números do modelo
 
@@ -55,11 +56,14 @@ flowchart LR
   T[Tela touch 7''<br/>Chromium quiosque]
   N[Navegador / celular<br/>na rede]
 
-  S1 -- envmon/sala/telemetry --> B
-  S2 -- envmon/quarto/telemetry --> B
-  B --> I
-  I -- envmon/+/anomaly --> B
+  S1 -- telemetry assinada --> B
+  S2 -- telemetry assinada --> B
   B --> API
+  API -- envmon/+/verified --> B
+  B -- só leituras verificadas --> I
+  I -- envmon/+/anomaly --> B
+  IDS[IDS<br/>regras + Isolation Forest] -. log + tráfego .- B
+  IDS -- envmon/_ids/event --> B
   API <--> D
   D --> T
   D --> N
@@ -134,7 +138,7 @@ O treino usa o TensorFlow (imagem `trainer`, publicada pelo CI para arm64), com 
 - **Incidente aberto:** mensagem com o motivo, as leituras e o link do painel. Uns 45 s depois, a **explicação do assistente** chega como resposta na mesma conversa.
 - **Incidente encerrado:** "voltou ao normal depois de X min", também como resposta.
 - **Alertas do sistema** (Prometheus → Alertmanager): sensor silencioso, broker fora do ar, IA parada, API lenta...
-- **Comandos:** `/status`, `/incidentes`, `/pergunte <texto>` (ou a pergunta direto, sem comando; `/pergunte quarto: ...` escolhe o sensor).
+- **Comandos:** `/status`, `/incidentes`, `/seguranca`, `/pergunte <texto>` (ou a pergunta direto, sem comando; `/pergunte quarto: ...` escolhe o sensor).
 - **Anti-spam:** no máximo um aviso de incidente por sensor a cada 10 min (`TELEGRAM_COOLDOWN_MIN`).
 - **Privado:** o bot só obedece ao chat configurado; qualquer outro recebe uma recusa.
 
@@ -237,6 +241,14 @@ bash scripts/kiosk.sh && sudo reboot
 
 > A IA precisa de ~11 minutos de leituras de um sensor antes da primeira análise (10 min de referência + 1 min de janela). Até lá, o card da IA mostra "Aquecendo".
 
+**Subir sozinho ao ligar o Pi:**
+
+```bash
+bash scripts/install-autostart.sh
+```
+
+Cria o serviço `envmon` no systemd, que roda `docker compose up -d` a cada boot. As partes opcionais que sobem junto ficam em `COMPOSE_PROFILES` no `.env` (ex.: `COMPOSE_PROFILES=observability,assistant,retrain`). Dica: fixe o IP do Pi (reserva de DHCP no roteador) porque o firmware aponta para ele.
+
 ### Atualizar uma instalação existente
 
 Copie o zip novo para o Pi (`scp env-monitor-ai.zip ia@raspberrypi.local:~/Downloads/`) e, no Pi:
@@ -247,7 +259,9 @@ unzip -o -q env-monitor-ai.zip -d /tmp/envmon-novo
 bash /tmp/envmon-novo/env-monitor-ai/scripts/update-pi.sh ~/Downloads/env-monitor-ai.zip ~/Downloads/env-monitor-ai
 ```
 
-O script faz backup da pasta atual e mantém o `.env`, o `config.h` do firmware, um modelo retreinado com os seus dados e todos os dados nos volumes do Docker.
+O script faz backup da pasta atual e mantém o `.env`, o `config.h` do firmware, as senhas e chaves (`secrets/`, `mosquitto/passwd`), um modelo retreinado com os seus dados e todos os dados nos volumes do Docker.
+
+> Se o zip trouxer um serviço novo antes de as imagens dele estarem no GitHub (PR ainda não aprovado), rode com `BUILD_LOCAL=1` na frente para compilar no Pi.
 
 ### 2. Firmware do ESP32-C3 ([PlatformIO](https://platformio.org/))
 
@@ -274,8 +288,8 @@ Cada push no GitHub roda o workflow [CI](.github/workflows/ci.yml):
 
 | Job | O que verifica |
 |---|---|
-| **Backend** | tipos, build e **24 testes** (`node:test`): validação de payloads, incidentes no SQLite, contexto do assistente, Telegram e a API inteira de ponta a ponta (validação, métricas, `X-Request-Id`, SSE, webhook) |
-| **IA** | **34 testes** (`pytest`) com o modelo LiteRT real: treino e inferência geram o mesmo vetor, zero falso alarme em 6 h de dados limpos, detecção de cada tipo de evento, regras de falha de sensor, limpeza dos incidentes no retreino, regras de decisão, agenda semanal, troca de modelo sem reiniciar e proteção contra *path traversal* ao gravar modelos |
+| **Backend** | tipos, build e **35 testes** (`node:test`): validação de payloads, incidentes no SQLite, contexto do assistente, Telegram, assinatura HMAC (vetor gerado pelo código C do firmware), replay, modos enforce/monitor/off e a API inteira de ponta a ponta (validação, métricas, `X-Request-Id`, SSE, webhook) |
+| **IA** | **43 testes** (`pytest`): IDS (parser do log real do Mosquitto, regras, Isolation Forest, aprendizado) e com o modelo LiteRT real: treino e inferência geram o mesmo vetor, zero falso alarme em 6 h de dados limpos, detecção de cada tipo de evento, regras de falha de sensor, limpeza dos incidentes no retreino, regras de decisão, agenda semanal, troca de modelo sem reiniciar e proteção contra *path traversal* ao gravar modelos |
 | **Painel** | tipos e build de produção |
 | **Firmware** | compila o ESP32-C3 com PlatformIO |
 | **Configurações** | `docker compose config`, `promtool` (Prometheus e regras), `amtool` (Alertmanager), `nginx -t` e `shellcheck` |
@@ -330,10 +344,14 @@ No simulador, digite `s` (pico), `p` (porta aberta), `h` (aquecedor) ou `g` (fal
 
 | Tópico | Quem publica | Conteúdo |
 |---|---|---|
-| `envmon/<id>/telemetry` | ESP32-C3 | `{"deviceId","seq","temperature","humidity","pressure","rssi","uptimeMs"}` |
+| `envmon/<id>/telemetry` | ESP32-C3 | `{"deviceId","boot","seq","temperature","humidity","pressure","rssi","uptimeMs","sig"}` |
 | `envmon/<id>/status` | ESP32-C3 (retido + Last Will) | `online` / `offline` |
+| `envmon/<id>/verified` | backend | leitura aceita (assinatura e contador conferidos), sem o `sig` |
 | `envmon/<id>/anomaly` | serviço de IA | `{"score","threshold","isAnomaly","source","reason","components",...}` |
 | `envmon/_inference/status` | serviço de IA (retido) | versão, tamanho e limiar do modelo |
+| `envmon/_security/rejected` | backend | `{"deviceId","reason","ts"}` de cada leitura descartada |
+| `envmon/_ids/event` | IDS | `{"kind","deviceId","detail"}` de cada detecção |
+| `envmon/_ids/status` | IDS (retido) | aprendendo/ativo, progresso, limiar, última pontuação |
 
 ### API REST
 
@@ -349,35 +367,68 @@ No simulador, digite `s` (pico), `p` (porta aberta), `h` (aquecedor) ou `g` (fal
 | `GET /api/assistant/ask?deviceId&q` | pergunta ao assistente; resposta em streaming (SSE: `token`, `done`, `error`) |
 | `GET /api/assistant/status` | Ollama no ar? modelo baixado? ocupado? |
 | `GET /api/assistant/context?deviceId` | o texto exato que o modelo recebe |
+| `GET /api/security?hours` | modo da assinatura, sensores com chave, estado do IDS, resumo e últimos eventos |
 | `GET /api/metrics` | métricas Prometheus (só dentro da rede do Docker; o nginx bloqueia de fora) |
 
-Eventos Socket.IO: `reading`, `score`, `alert`, `device`, `inference`.
+Eventos Socket.IO: `reading`, `score`, `alert`, `device`, `inference`, `security`, `ids`.
 
 ### Estrutura
 
 ```
-firmware/    ESP32-C3 (Arduino/PlatformIO): BME280 -> MQTT, reconexão, Last Will
-ml/          features, gerador sintético, treino + export LiteRT int8, retreino semanal, serviço de inferência, simulador
+firmware/    ESP32-C3 (Arduino/PlatformIO): BME280 -> MQTT assinado (HMAC), reconexão, Last Will
+ml/          features, gerador sintético, treino + export LiteRT int8, retreino semanal, inferência, IDS, simuladores
 backend/     NestJS: ingestão MQTT, SQLite (node:sqlite), REST, Socket.IO, métricas, rate limit, assistente (Ollama)
 dashboard/   React + Vite + Recharts, PWA, layout para 800x480; nginx com proteção L7
 observability/  Prometheus (coleta + alertas), Alertmanager (rotas) e Grafana (painel provisionado)
-scripts/     setup do Pi e modo quiosque
+mosquitto/   broker aberto (teste) e seguro (senha + ACL por usuário)
+scripts/     setup do Pi, quiosque, início automático, segurança do MQTT, Telegram, atualização
 ```
 
 ## Segurança
 
-O broker vem aceitando conexões sem senha, o que é prático para testar na rede de casa. Para exigir senha:
+Três camadas, todas rodando no próprio Pi:
+
+| Camada | O que impede |
+|---|---|
+| **Broker com senha e ACL** (`mosquitto.secure.conf`) | conexão sem senha; um sensor publicar como outro (`sala` só escreve em `envmon/sala/...`); alguém publicar direto no tópico que a IA lê |
+| **Mensagens assinadas** (HMAC-SHA256 no ESP32, verificação no backend) | leitura forjada ou alterada no caminho; **replay** de uma leitura antiga gravada da rede (contador `boot` na flash + `seq`, que só pode crescer) |
+| **IDS com IA** (serviço `ids`) | força bruta de senha, tempestade de conexões, sensor inundando o broker, cliente ou IP nunca vistos e qualquer minuto de tráfego fora do padrão aprendido |
+
+Só leituras aprovadas vão para o banco e para a IA (`envmon/<id>/verified`). Cada evento aparece na aba **Segurança** do painel, no Telegram (`/seguranca` mostra o resumo de 24 h) e no Grafana.
+
+<p align="center"><img src="docs/seguranca-pi7.png" width="560" alt="Aba Segurança na tela de 7 polegadas, depois de um teste de ataques"></p>
+
+### Ativar
 
 ```bash
-docker run --rm -v "$PWD/mosquitto:/m" eclipse-mosquitto:2 mosquitto_passwd -c -b /m/passwd envmon SUA_SENHA
+bash scripts/setup-mqtt-security.sh sala quarto      # os DEVICE_ID dos seus sensores
 ```
 
-1. Em `mosquitto/mosquitto.conf`, troque `allow_anonymous true` por `false` e descomente a linha `password_file`.
-2. No `docker-compose.yml`, use `MQTT_URL: mqtt://envmon:SUA_SENHA@mosquitto:1883` nos serviços `inference`, `backend` e `simulator`.
-3. No firmware, preencha `MQTT_USER` e `MQTT_PASSWORD` em `include/config.h`.
-4. `docker compose up -d`
+O script gera senhas e chaves aleatórias (em `secrets/` e no `.env`, fora do git), cria o arquivo de senhas do broker com hash, reinicia os serviços e imprime as linhas do `config.h` de cada sensor (`MQTT_USER`, `MQTT_PASSWORD`, `DEVICE_KEY`). Grave o firmware de novo com elas.
 
-Não exponha as portas 80 e 1883 para a internet sem TLS e autenticação.
+- **Transição sem perder dados:** `--monitor` aceita leituras sem assinatura enquanto você atualiza os sensores, mas registra e avisa cada uma. Depois rode de novo sem `--monitor`.
+- **Sensor novo:** rode o script com a lista completa; chaves já criadas são mantidas.
+- **Chave vazou ou trocou a placa:** `--rotate sala` gera chave e senha novas (o contador recomeça).
+
+### Como o IDS funciona
+
+Ele lê o log do Mosquitto e o tráfego `envmon/#` e resume cada minuto em 11 atributos: tentativas de conexão, senhas erradas, IPs, leituras por sensor, tamanho médio, leituras rejeitadas, tópicos estranhos, clientes conectados... Na primeira vez ele passa **24 h aprendendo** o tráfego normal da sua casa (`IDS_LEARN_HOURS`). Depois disso:
+
+- **Regras** disparam na hora para ataques conhecidos (≥ 5 senhas erradas/min do mesmo IP, ≥ 20 conexões/min, sensor acima de 3× a taxa esperada, cliente ou IP novos).
+- Um **Isolation Forest** (implementado em numpy, sem dependência extra e sem `pickle`) pontua cada minuto, mais uma verificação de "acima do maior valor já visto". Dois minutos seguidos fora do padrão = alerta, com os atributos que mais pesaram. Ele retreina sozinho uma vez por dia com a última semana limpa.
+
+Em 7 dias simulados de tráfego normal (Wi-Fi caindo e voltando, contêineres reiniciados): **0 falsos alarmes**.
+
+### Testar atacando o próprio sistema
+
+```bash
+docker compose run --rm ids python attack_sim.py brute --mqtt mqtt://mosquitto:1883
+source .env && docker compose run --rm ids python attack_sim.py spoof --mqtt mqtt://mosquitto:1883 --user simulator --password "$MQTT_SIMULATOR_PASSWORD"
+```
+
+Ataques disponíveis: `brute`, `storm`, `spoof`, `replay`, `flood`, `newclient` (`python attack_sim.py -h`). Testado contra o Mosquitto 2.0.18 em modo seguro: todos detectados e nenhuma leitura falsa gravada.
+
+Não exponha as portas 80 e 1883 para a internet: a assinatura protege a integridade, mas o MQTT trafega sem TLS (dentro de casa, a ameaça real é outro aparelho na mesma rede).
 
 ## Próximos passos
 
@@ -387,9 +438,12 @@ Não exponha as portas 80 e 1883 para a internet sem TLS e autenticação.
 - [x] Alertmanager para enviar os alertas do Prometheus ao Telegram
 - [x] Assistente com modelo de linguagem local (Ollama) e auditoria de lentidão
 - [x] Observabilidade da camada 7: métricas, logs estruturados, `X-Request-Id`, limite de taxa, Prometheus e Grafana
-- [x] Testes automatizados (58), CI no GitHub Actions e imagens ARM64 no GitHub Container Registry
+- [x] Testes automatizados (78), CI no GitHub Actions e imagens ARM64 no GitHub Container Registry
 - [x] Correções de segurança apontadas pelo SonarCloud (cadeia de suprimentos, contêineres sem root, *path traversal*)
 - [x] Retreino automático semanal no próprio Pi, com validação antes de trocar o modelo
+- [x] Mensagens assinadas (HMAC-SHA256 + anti-replay) e broker com senha e permissões por sensor
+- [x] IDS do tráfego MQTT no Pi: regras + Isolation Forest, alertas no painel, Telegram e Grafana
+- [x] Início automático ao ligar o Pi (systemd)
 
 **Pendente**
 

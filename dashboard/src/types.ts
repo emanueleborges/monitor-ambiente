@@ -65,3 +65,32 @@ export const METRICS: Record<Metric, { label: string; unit: string; decimals: nu
   humidity: { label: 'Umidade', unit: '%', decimals: 0, color: 'var(--series-2)' },
   pressure: { label: 'Pressão', unit: 'hPa', decimals: 1, color: 'var(--series-3)' },
 };
+
+export interface SecurityEvent {
+  id: number;
+  ts: number;
+  source: 'signature' | 'ids';
+  kind: string;
+  deviceId: string | null;
+  action: 'rejected' | 'allowed' | 'detected';
+  detail: Record<string, unknown> | null;
+}
+
+export interface IdsStatus {
+  online: boolean;
+  state?: 'learning' | 'active';
+  progress?: number;
+  samples?: number;
+  threshold?: number | null;
+  score?: number | null;
+  learnHours?: number;
+}
+
+export interface SecurityOverview {
+  mode: 'off' | 'monitor' | 'enforce';
+  devicesWithKey: string[];
+  ids: IdsStatus | null;
+  hours: number;
+  summary: { source: string; kind: string; action: string; count: number; lastTs: number }[];
+  events: SecurityEvent[];
+}

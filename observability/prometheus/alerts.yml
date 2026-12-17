@@ -97,3 +97,28 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Mensagens para o Telegram estão falhando (token revogado ou Pi sem internet?)"
+
+  - name: seguranca
+    rules:
+      # As detecções em si já vão para o Telegram pelo backend; aqui ficam os problemas das defesas.
+      - alert: IdsForaDoAr
+        expr: up{job="ids"} == 0 or envmon_ids_mqtt_connected == 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "IDS parado ou sem conexão com o broker: o tráfego MQTT não está sendo vigiado"
+
+      - alert: IdsSemLogDoBroker
+        expr: envmon_ids_broker_log_ok == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "IDS não consegue ler o log do Mosquitto (força bruta e clientes novos não são detectados)"
+
+      - alert: LeiturasRejeitadasSemParar
+        expr: sum by (device) (rate(envmon_security_rejected_total{action="rejected"}[10m])) > 0.05
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Leituras de {{ $labels.device }} sendo descartadas há 15 min: firmware sem a chave nova ou alguém insistindo"
+

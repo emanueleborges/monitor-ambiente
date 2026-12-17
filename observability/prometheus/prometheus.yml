@@ -21,6 +21,10 @@ scrape_configs:
     static_configs:
       - targets: ["inference:9101"]
 
+  - job_name: ids               # detector de intrusão do tráfego MQTT
+    static_configs:
+      - targets: ["ids:9102"]
+
   - job_name: prometheus
     static_configs:
       - targets: ["localhost:9090"]
