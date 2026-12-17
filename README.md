@@ -345,11 +345,19 @@ Não exponha as portas 80 e 1883 para a internet sem TLS e autenticação.
 
 ## Próximos passos
 
-- [x] Notificação no Telegram quando abrir um incidente
+**Feito**
+
+- [x] Notificação no Telegram quando abrir um incidente, com a explicação da IA e os comandos `/status`, `/incidentes` e `/pergunte`
+- [x] Alertmanager para enviar os alertas do Prometheus ao Telegram
+- [x] Assistente com modelo de linguagem local (Ollama) e auditoria de lentidão
+- [x] Observabilidade da camada 7: métricas, logs estruturados, `X-Request-Id`, limite de taxa, Prometheus e Grafana
+- [x] Testes automatizados (41), CI no GitHub Actions e imagens ARM64 no GitHub Container Registry
+
+**Pendente**
+
 - [ ] Retreino automático semanal no próprio Pi
 - [ ] TinyML também no ESP32-C3 (alertas mesmo sem o Pi)
 - [ ] Mais sensores: CO₂ (SCD40), material particulado (PMS5003)
-- [x] Alertmanager para enviar os alertas do Prometheus ao Telegram
 - [ ] Rastreamento com OpenTelemetry (backend → IA via MQTT)
 
 ## Licença
