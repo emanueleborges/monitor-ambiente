@@ -1,10 +1,19 @@
 # Retreino semanal no Raspberry Pi 5 (arm64). Pesado (TensorFlow ~600 MB), mas roda só uma vez por semana.
 FROM python:3.12-slim-bookworm
 WORKDIR /app
-ENV PYTHONUNBUFFERED=1 TF_CPP_MIN_LOG_LEVEL=2
-COPY requirements.txt requirements-train.txt ./
-RUN pip install --no-cache-dir -r requirements-train.txt
+ENV PYTHONUNBUFFERED=1 TF_CPP_MIN_LOG_LEVEL=2 HOME=/tmp KERAS_HOME=/tmp/keras
+
+# Versões travadas com hash, só wheels pré-compiladas (nenhum script de instalação roda)
+COPY requirements-train.lock .
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements-train.lock
+
+# Usuário sem privilégios. A pasta /models já nasce com o dono certo: na primeira vez,
+# o Docker copia estas permissões para o volume "models-active".
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin envmon \
+ && mkdir -p /models && chown envmon:envmon /models
+
 COPY envmon_ml ./envmon_ml
 COPY train.py retrain.py ./
 COPY models ./models
+USER 10001
 CMD ["python", "retrain.py"]

@@ -1,7 +1,7 @@
 # EnvMon AI — monitor de ambiente com IA na borda
 
 [![CI](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml/badge.svg)](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml)
-![Testes](https://img.shields.io/badge/testes-48-brightgreen)
+![Testes](https://img.shields.io/badge/testes-58-brightgreen)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-arm64-c51a4a?logo=raspberrypi)
 ![ESP32-C3](https://img.shields.io/badge/ESP32--C3-RISC--V-e7352c?logo=espressif)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue)
@@ -275,7 +275,7 @@ Cada push no GitHub roda o workflow [CI](.github/workflows/ci.yml):
 | Job | O que verifica |
 |---|---|
 | **Backend** | tipos, build e **24 testes** (`node:test`): validação de payloads, incidentes no SQLite, contexto do assistente, Telegram e a API inteira de ponta a ponta (validação, métricas, `X-Request-Id`, SSE, webhook) |
-| **IA** | **24 testes** (`pytest`) com o modelo LiteRT real: treino e inferência geram o mesmo vetor, zero falso alarme em 6 h de dados limpos, detecção de cada tipo de evento, regras de falha de sensor, limpeza dos incidentes no retreino, regras de decisão, agenda semanal e troca de modelo sem reiniciar |
+| **IA** | **34 testes** (`pytest`) com o modelo LiteRT real: treino e inferência geram o mesmo vetor, zero falso alarme em 6 h de dados limpos, detecção de cada tipo de evento, regras de falha de sensor, limpeza dos incidentes no retreino, regras de decisão, agenda semanal, troca de modelo sem reiniciar e proteção contra *path traversal* ao gravar modelos |
 | **Painel** | tipos e build de produção |
 | **Firmware** | compila o ESP32-C3 com PlatformIO |
 | **Configurações** | `docker compose config`, `promtool` (Prometheus e regras), `amtool` (Alertmanager), `nginx -t` e `shellcheck` |
@@ -285,11 +285,31 @@ Com as imagens prontas, o Pi só baixa (`docker compose pull`) em vez de compila
 
 > Na primeira publicação, confira em **github.com/emanueleborges?tab=packages** se os pacotes `monitor-ambiente-*` estão **públicos** (Package settings → Change visibility); assim o Pi baixa sem login.
 
+### Segurança da cadeia de suprimentos
+
+| Risco | Proteção |
+|---|---|
+| Action do GitHub trocada por código malicioso | todas as actions fixadas pelo **hash completo do commit** (o comentário mostra a versão; o Dependabot atualiza os dois juntos) |
+| Pacote npm executando código ao instalar | `npm ci --ignore-scripts` no CI e nos Dockerfiles |
+| Pacote Python adulterado ou versão inesperada | arquivos `.lock` com **hash de cada pacote** (`--require-hashes`) e **só wheels pré-compiladas** (`--only-binary :all:`), válidos para x86 e ARM64 |
+| Contêiner comprometido com acesso de root | backend (`node`), IA (`nobody`), treino (`envmon`, uid 10001) e nginx (`nginx-unprivileged`) rodam **sem root** |
+| Arquivo de modelo adulterado escrevendo fora da pasta | `save_model` só grava em pastas permitidas e valida a versão lida do `meta.json` antes de usá-la num caminho |
+
+Depois de mudar um `requirements*.txt`, gere os locks de novo (precisa do [uv](https://docs.astral.sh/uv/)):
+
+```bash
+cd ml
+for f in requirements requirements-dev requirements-train; do
+  uv pip compile $f.txt -c constraints.txt --universal --generate-hashes --python-version 3.12 -o $f.lock
+done
+cd ../firmware && uv pip compile requirements-ci.txt --universal --generate-hashes --python-version 3.12 -o requirements-ci.lock
+```
+
 Rodar os testes no seu computador:
 
 ```bash
 cd backend && npm test
-cd ml && pip install -r requirements-dev.txt && python -m pytest tests
+cd ml && pip install --require-hashes --only-binary :all: -r requirements-dev.lock && python -m pytest tests
 ```
 
 ## Desenvolvimento local (sem Pi)
@@ -367,7 +387,8 @@ Não exponha as portas 80 e 1883 para a internet sem TLS e autenticação.
 - [x] Alertmanager para enviar os alertas do Prometheus ao Telegram
 - [x] Assistente com modelo de linguagem local (Ollama) e auditoria de lentidão
 - [x] Observabilidade da camada 7: métricas, logs estruturados, `X-Request-Id`, limite de taxa, Prometheus e Grafana
-- [x] Testes automatizados (48), CI no GitHub Actions e imagens ARM64 no GitHub Container Registry
+- [x] Testes automatizados (58), CI no GitHub Actions e imagens ARM64 no GitHub Container Registry
+- [x] Correções de segurança apontadas pelo SonarCloud (cadeia de suprimentos, contêineres sem root, *path traversal*)
 - [x] Retreino automático semanal no próprio Pi, com validação antes de trocar o modelo
 
 **Pendente**

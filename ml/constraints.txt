@@ -1,0 +1,4 @@
+# Restrições usadas ao gerar os arquivos .lock (uv pip compile -c constraints.txt).
+# backports-strenum 1.3.x declara requires-python <3.11, mas o uv ignora limites superiores:
+# sem isto o lock escolheria uma versão que não instala no Python 3.12 do Pi.
+backports-strenum<1.3

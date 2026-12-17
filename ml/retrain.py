@@ -216,7 +216,12 @@ def main() -> None:
     args = ap.parse_args()
 
     if args.now:
-        run_once(dry_run=args.dry_run, force=args.force)
+        try:
+            run_once(dry_run=args.dry_run, force=args.force)
+        except PermissionError as e:
+            raise SystemExit(f"sem permissão para gravar o modelo ({e}). Se o volume foi criado por uma versão antiga, "
+                             "corrija o dono com: docker compose --profile retrain run --rm --user root retrainer "
+                             "chown -R 10001:10001 /models")
         return
 
     log.info("retreino agendado: toda %s às %02d:00 (%s)", DAY_NAMES[WEEKDAY], HOUR, TZ.key)
