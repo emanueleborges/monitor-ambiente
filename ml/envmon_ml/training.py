@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -101,23 +103,54 @@ def build_meta(result: dict, source: str, interval_s: float, evaluation: dict | 
     }
 
 
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def allowed_model_roots() -> list[Path]:
+    """Pastas onde é permitido gravar modelos. Padrão: ml/models do repositório, MODEL_DIR (/models no Pi)
+    e a pasta temporária do sistema. Acrescente outras em ENVMON_MODEL_ROOTS (separadas por ':')."""
+    roots = [Path(__file__).resolve().parents[1] / "models", Path(os.getenv("MODEL_DIR", "/models")),
+             Path(tempfile.gettempdir())]
+    roots += [Path(p) for p in os.getenv("ENVMON_MODEL_ROOTS", "").split(":") if p]
+    return [r.resolve() for r in roots]
+
+
+def safe_output_dir(out_dir: Path) -> Path:
+    """Resolve o caminho (inclusive links simbólicos) e recusa qualquer lugar fora das pastas permitidas."""
+    target = Path(out_dir).resolve()
+    if not any(target == root or target.is_relative_to(root) for root in allowed_model_roots()):
+        raise ValueError(f"pasta de modelos não permitida: {target} (permitidas: ENVMON_MODEL_ROOTS)")
+    return target
+
+
+def safe_version(value: object) -> str:
+    """A versão vem de um arquivo (meta.json) e vira nome de pasta: só letras, números, '.', '_' e '-'."""
+    text = str(value or "")
+    return text if _SAFE_NAME.match(text) and ".." not in text else time.strftime("anterior-%Y%m%d-%H%M%S")
+
+
 def save_model(out_dir: Path, model_bytes: bytes, meta: dict, keep_history: int = 4) -> None:
     """Grava de forma atômica: o serviço de inferência nunca lê um modelo pela metade.
     O modelo anterior vai para out_dir/history/<versão>/ (mantém os últimos `keep_history`)."""
+    out_dir = safe_output_dir(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     old_meta = out_dir / "meta.json"
     if keep_history > 0 and old_meta.exists() and (out_dir / "model.tflite").exists():
         try:
-            old_version = json.loads(old_meta.read_text()).get("version", "anterior")
-        except ValueError:
-            old_version = "anterior"
-        hist = out_dir / "history" / old_version
+            old_version = json.loads(old_meta.read_text()).get("version")
+        except (ValueError, AttributeError):
+            old_version = None
+        history_root = (out_dir / "history").resolve()
+        hist = (history_root / safe_version(old_version)).resolve()
+        if not hist.is_relative_to(history_root):  # defesa extra, mesmo com o nome já validado
+            raise ValueError(f"caminho de histórico inválido: {hist}")
         hist.mkdir(parents=True, exist_ok=True)
         shutil.copy2(out_dir / "model.tflite", hist / "model.tflite")
         shutil.copy2(old_meta, hist / "meta.json")
-        versions = sorted(p for p in (out_dir / "history").iterdir() if p.is_dir())
+        versions = sorted(p for p in history_root.iterdir() if p.is_dir() and not p.is_symlink())
         for p in versions[:-keep_history]:
-            shutil.rmtree(p, ignore_errors=True)
+            if p.resolve().is_relative_to(history_root):
+                shutil.rmtree(p, ignore_errors=True)
 
     tmp_model, tmp_meta = out_dir / ".model.tflite.tmp", out_dir / ".meta.json.tmp"
     tmp_model.write_bytes(model_bytes)

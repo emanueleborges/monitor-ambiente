@@ -15,12 +15,13 @@ import random
 import select
 import sys
 import time
-from urllib.parse import urlparse
+import os
 
 import numpy as np
 import paho.mqtt.client as mqtt
 
 from envmon_ml import synthetic
+from envmon_ml.mqtt_util import broker, load_device_keys, sign_payload
 
 KEYS = {"s": "spike", "p": "door_open", "h": "heater", "g": "pressure_glitch"}
 
@@ -54,16 +55,33 @@ def main() -> None:
     ap.add_argument("--interval", type=float, default=5)
     ap.add_argument("--speed", type=float, default=1, help="acelera o envio (1 = tempo real)")
     ap.add_argument("--anomaly-every", type=float, default=0, help="segundos (reais) entre anomalias automáticas; 0 = desligado")
+    ap.add_argument("--keys", default=os.getenv("DEVICE_KEYS_FILE", ""), help="secrets/device-keys.json para assinar as leituras")
     args = ap.parse_args()
 
-    url = urlparse(args.mqtt)
+    host, port, user, password = broker(args.mqtt)
     devices = [d.strip() for d in args.devices.split(",") if d.strip()]
+    # Modo seguro: assina como os sensores (mesmo formato do firmware). Sem chave, manda sem assinatura.
+    keys = load_device_keys(args.keys)
+    boot = int(time.time())  # cada execução conta como uma religada: o contador sempre cresce
+    missing = [d for d in devices if d not in keys]
+    if keys and missing:
+        print(f"[sim] aviso: sem chave para {missing}; essas leituras vão sem assinatura")
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"envmon-sim-{random.randint(0, 99999)}")
-    if url.username:
-        client.username_pw_set(url.username, url.password)
+    if user:
+        client.username_pw_set(user, password)
     for d in devices:
         client.will_set(f"envmon/{d}/status", "offline", qos=1, retain=True)
-    client.connect(url.hostname or "localhost", url.port or 1883)
+    def on_connect(_c, _u, _f, rc, _p):
+        if rc.is_failure:
+            # Senha errada / sem permissão: sem isto o simulador "publicaria" no vazio, calado.
+            print(f"[sim] ERRO: o broker recusou a conexão ({rc}). Confira MQTT_SIMULATOR_PASSWORD no .env "
+                  "e rode de novo scripts/setup-mqtt-security.sh", flush=True)
+            os._exit(2)
+        print(f"[sim] conectado ao broker{f' como {user}' if user else ''}", flush=True)
+
+    client.on_connect = on_connect
+    client.on_disconnect = lambda *_a: print("[sim] desconectado do broker; tentando de novo", flush=True)
+    client.connect(host, port)
     client.loop_start()
     for d in devices:
         client.publish(f"envmon/{d}/status", "online", qos=1, retain=True)
@@ -98,10 +116,11 @@ def main() -> None:
                 v[1] += offsets[d][1]
                 if d in events and not events[d].apply(v):
                     del events[d]
-                payload = {"deviceId": d, "seq": seq, "temperature": round(float(v[0]), 2),
+                payload = {"deviceId": d, "boot": boot, "seq": seq, "temperature": round(float(v[0]), 2),
                            "humidity": round(float(np.clip(v[1], 0, 100)), 2), "pressure": round(float(v[2]), 2),
                            "rssi": random.randint(-70, -45), "uptimeMs": int(seq * args.interval * 1000)}
-                client.publish(f"envmon/{d}/telemetry", json.dumps(payload))
+                message = sign_payload(keys[d], payload) if d in keys else json.dumps(payload)
+                client.publish(f"envmon/{d}/telemetry", message)
             seq += 1
             time.sleep(args.interval / args.speed)
     except KeyboardInterrupt:
