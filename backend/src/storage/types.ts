@@ -50,3 +50,13 @@ export interface SecurityEvent {
   action: 'rejected' | 'allowed' | 'detected';
   detail: Record<string, unknown> | null;
 }
+
+/** Alerta da sentinela (observabilidade com IA): saúde do Pi e dos serviços. */
+export interface OpsEvent {
+  id: number;
+  ts: number;
+  /** pi_hot | pi_power | disk_full | forecast | anomaly | recovered */
+  kind: string;
+  title: string;
+  detail: Record<string, unknown> | null;
+}

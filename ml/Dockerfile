@@ -6,7 +6,7 @@ COPY requirements.lock .
 # Versões travadas com hash, só wheels pré-compiladas (nenhum script de instalação roda)
 RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements.lock
 COPY envmon_ml ./envmon_ml
-COPY service.py simulate.py ids.py attack_sim.py ./
+COPY service.py simulate.py ids.py attack_sim.py sentinel.py ./
 COPY models ./models
 # /state: volume do IDS (histórico do tráfego); precisa ser gravável pelo usuário sem privilégios
 RUN mkdir -p /state && chown nobody:nogroup /state

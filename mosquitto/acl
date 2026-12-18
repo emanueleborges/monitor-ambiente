@@ -18,6 +18,10 @@ topic read envmon/#
 topic read $SYS/#
 topic write envmon/_ids/#
 
+# Sentinela (observabilidade com IA): publica a saúde do sistema.
+user sentinel
+topic write envmon/_sentinel/#
+
 # Simulador de demonstração (perfil "demo"): pode publicar como qualquer sensor. Não use em produção.
 user simulator
 topic write envmon/+/telemetry

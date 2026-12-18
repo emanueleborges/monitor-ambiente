@@ -71,6 +71,16 @@ def main() -> None:
         client.username_pw_set(user, password)
     for d in devices:
         client.will_set(f"envmon/{d}/status", "offline", qos=1, retain=True)
+    def on_connect(_c, _u, _f, rc, _p):
+        if rc.is_failure:
+            # Senha errada / sem permissão: sem isto o simulador "publicaria" no vazio, calado.
+            print(f"[sim] ERRO: o broker recusou a conexão ({rc}). Confira MQTT_SIMULATOR_PASSWORD no .env "
+                  "e rode de novo scripts/setup-mqtt-security.sh", flush=True)
+            os._exit(2)
+        print(f"[sim] conectado ao broker{f' como {user}' if user else ''}", flush=True)
+
+    client.on_connect = on_connect
+    client.on_disconnect = lambda *_a: print("[sim] desconectado do broker; tentando de novo", flush=True)
     client.connect(host, port)
     client.loop_start()
     for d in devices:

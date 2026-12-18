@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import type { Alert, Device, IdsStatus, InferenceStatus, LiveScore, Reading, ScorePoint, SecurityEvent, SecurityOverview, Stats } from './types';
+import type { Alert, Device, IdsStatus, InferenceStatus, LiveScore, OpsEvent, Reading, ScorePoint, SecurityEvent, SecurityOverview, SentinelStatus, Stats, SystemOverview } from './types';
 
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(path);
@@ -141,5 +141,23 @@ export function useSecurity() {
       s.off('ids', onIds);
     };
   }, [refresh]);
+  return data;
+}
+
+/** Saúde do sistema vista pela sentinela (IA), ao vivo pelo socket. */
+export function useSystem() {
+  const [data, setData] = useState<SystemOverview | null>(null);
+  useEffect(() => {
+    get<SystemOverview>('/api/system?hours=24').then(setData).catch(() => {});
+    const s = getSocket();
+    const onStatus = (sentinel: SentinelStatus) => setData((d) => ({ events: d?.events ?? [], sentinel }));
+    const onEvent = (e: OpsEvent) => setData((d) => ({ sentinel: d?.sentinel ?? null, events: [e, ...(d?.events ?? [])].slice(0, 50) }));
+    s.on('sentinel', onStatus);
+    s.on('ops', onEvent);
+    return () => {
+      s.off('sentinel', onStatus);
+      s.off('ops', onEvent);
+    };
+  }, []);
   return data;
 }

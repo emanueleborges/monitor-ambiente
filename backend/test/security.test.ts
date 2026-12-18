@@ -137,7 +137,7 @@ test('ingestão: só a leitura verificada vai para o banco e para a IA (envmon/<
   const s = service('enforce');
   const published: [string, string][] = [];
   const emitted: string[] = [];
-  const ingest = new MqttIngestService(storage, { emit: (e: string) => emitted.push(e) } as any, metrics, { onAlertChange() {} } as any, s);
+  const ingest = new MqttIngestService(storage, { emit: (e: string) => emitted.push(e) } as any, metrics, { onAlertChange() {} } as any, s, {} as any);
   (ingest as any).client = { publish: (t: string, p: string) => published.push([t, p]) };
   ingest.connected = true;
   const before = storage.counts().readings;

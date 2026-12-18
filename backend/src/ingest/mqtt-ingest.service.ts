@@ -4,6 +4,7 @@ import { config } from '../config';
 import { TelegramService } from '../notify/telegram.service';
 import { MetricsService } from '../observability/metrics.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { OpsService } from '../ops/ops.service';
 import { SecurityService } from '../security/security.service';
 import { StorageService } from '../storage/storage.service';
 import { isValidDeviceId, parseScore, parseTelemetry } from './payload';
@@ -33,6 +34,7 @@ export class MqttIngestService implements OnModuleInit, OnModuleDestroy {
     private readonly metrics: MetricsService,
     private readonly telegram: TelegramService,
     private readonly security: SecurityService,
+    private readonly ops: OpsService,
   ) {}
 
   onModuleInit() {
@@ -45,7 +47,7 @@ export class MqttIngestService implements OnModuleInit, OnModuleDestroy {
       this.connected = true;
       this.metrics.mqttConnected.set(1);
       this.log.log(`conectado ao broker ${config.mqttUrl.replace(/\/\/.*@/, '//***@')}`);
-      this.client.subscribe(['envmon/+/telemetry', 'envmon/+/status', 'envmon/+/anomaly', 'envmon/_inference/status', 'envmon/_ids/event', 'envmon/_ids/status']);
+      this.client.subscribe(['envmon/+/telemetry', 'envmon/+/status', 'envmon/+/anomaly', 'envmon/_inference/status', 'envmon/_ids/event', 'envmon/_ids/status', 'envmon/_sentinel/event', 'envmon/_sentinel/status']);
     });
     this.client.on('close', () => {
       if (this.connected) this.log.warn('conexão MQTT perdida, reconectando...');
@@ -74,6 +76,11 @@ export class MqttIngestService implements OnModuleInit, OnModuleDestroy {
       if (deviceId === '_inference' && kind === 'status') {
         this.realtime.inferenceStatus = JSON.parse(payload.toString());
         this.realtime.emit('inference', this.realtime.inferenceStatus);
+        return;
+      }
+      if (deviceId === '_sentinel') {
+        if (kind === 'status') this.ops.onStatus(JSON.parse(payload.toString()));
+        else if (kind === 'event') this.ops.onEvent(JSON.parse(payload.toString()), now);
         return;
       }
       if (deviceId === '_ids' && kind === 'status') {

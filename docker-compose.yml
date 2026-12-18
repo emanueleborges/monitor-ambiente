@@ -66,6 +66,29 @@ services:
       - ./secrets:/secrets:ro        # chaves dos sensores (gerado pelo script, fora do git)
     depends_on: [mosquitto]
 
+  # ---------- Sentinela: IA que vigia a saúde do Pi e dos serviços (observabilidade com IA) ----------
+  sentinel:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-inference:${IMAGE_TAG:-latest}
+    build: ./ml
+    restart: unless-stopped
+    command: ["python", "sentinel.py"]
+    environment:
+      MQTT_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: sentinel
+      MQTT_PASSWORD: ${MQTT_SENTINEL_PASSWORD:-}
+      PROMETHEUS_URL: http://prometheus:9090     # métricas dos serviços (perfil observability)
+      SENTINEL_LEARN_HOURS: ${SENTINEL_LEARN_HOURS:-24}
+      SENTINEL_STATE_DIR: /state
+      LOG_FORMAT: json
+      METRICS_PORT: "9103"
+    volumes:
+      # só leitura: CPU, memória, temperatura e limitações do firmware do próprio Pi
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - ./ml/models:/host/disk:ro               # qualquer pasta do cartão SD serve para medir o espaço livre
+      - sentinel-data:/state
+    depends_on: [mosquitto]
+
   # ---------- IDS: detector de intrusão do tráfego MQTT ----------
   ids:
     image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-inference:${IMAGE_TAG:-latest}
@@ -198,6 +221,7 @@ volumes:
   mosquitto-data:
   mosquitto-log:
   ids-data:
+  sentinel-data:
   backend-data:
   prometheus-data:
   grafana-data:

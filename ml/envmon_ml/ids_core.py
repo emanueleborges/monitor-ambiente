@@ -137,7 +137,7 @@ class Minute:
 
 
 TELEMETRY_TOPIC = re.compile(r"^envmon/([a-zA-Z0-9_-]{1,32})/(telemetry|status|verified|anomaly)$")
-INTERNAL_TOPIC = re.compile(r"^envmon/_(inference|security|ids)/[a-z]+$")
+INTERNAL_TOPIC = re.compile(r"^envmon/_(inference|security|ids|sentinel)/[a-z]+$")
 
 # ---------------------------------------------------------------- Isolation Forest (numpy)
 

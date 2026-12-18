@@ -10,7 +10,9 @@ command -v rsync >/dev/null || sudo apt-get install -y rsync
 BACKUP="$DIR.bak-$(date +%Y%m%d-%H%M%S)"
 
 echo "==> Backup da versão atual em $BACKUP"
-cp -a "$DIR" "$BACKUP"
+# mosquitto/passwd pertence ao usuário do broker (1883) e não é legível por você; ele é refeito a partir
+# de secrets/ por scripts/setup-mqtt-security.sh, então fica fora do backup em vez de abortar a atualização.
+rsync -a --exclude /mosquitto/passwd "$DIR/" "$BACKUP/"
 
 echo "==> Extraindo a versão nova"
 TMP=$(mktemp -d)

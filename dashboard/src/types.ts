@@ -94,3 +94,39 @@ export interface SecurityOverview {
   summary: { source: string; kind: string; action: string; count: number; lastTs: number }[];
   events: SecurityEvent[];
 }
+
+export interface SentinelMetric {
+  metric: string;
+  label: string;
+  unit: string;
+  value: number | null;
+  normal: [number, number] | null;
+  z: number;
+  state: 'ok' | 'warning' | 'critical' | 'learning' | 'unknown';
+  etaSeconds: number | null;
+}
+
+export interface SentinelStatus {
+  online: boolean;
+  state?: 'learning' | 'active' | 'anomaly';
+  progress?: number;
+  learnHours?: number;
+  score?: number | null;
+  threshold?: number | null;
+  prometheus?: boolean;
+  ts?: number;
+  metrics?: SentinelMetric[];
+}
+
+export interface OpsEvent {
+  id: number;
+  ts: number;
+  kind: string;
+  title: string;
+  detail: { top?: { text: string }[]; hint?: string; etaSeconds?: number } | null;
+}
+
+export interface SystemOverview {
+  sentinel: SentinelStatus | null;
+  events: OpsEvent[];
+}

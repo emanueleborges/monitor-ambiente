@@ -1,7 +1,7 @@
 # EnvMon AI — monitor de ambiente com IA na borda
 
 [![CI](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml/badge.svg)](https://github.com/emanueleborges/monitor-ambiente/actions/workflows/ci.yml)
-![Testes](https://img.shields.io/badge/testes-78-brightgreen)
+![Testes](https://img.shields.io/badge/testes-89-brightgreen)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-arm64-c51a4a?logo=raspberrypi)
 ![ESP32-C3](https://img.shields.io/badge/ESP32--C3-RISC--V-e7352c?logo=espressif)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue)
@@ -25,6 +25,7 @@ Sem nuvem: os dados nunca saem da sua rede, e a IA roda no próprio Raspberry Pi
 - **Explica o alerta:** diz qual grandeza causou o desvio ("padrão anormal de umidade").
 - **Mostra tudo ao vivo** num painel feito para a tela touch de 7" do Pi, que também funciona em qualquer navegador da rede e pode ser instalado como app (PWA).
 - **Guarda o histórico** (30 dias por padrão) e **exporta CSV** para retreinar o modelo com os dados do *seu* ambiente.
+- **Vigia a própria saúde com IA:** a sentinela aprende como o Pi e os serviços se comportam (CPU, memória, temperatura, cartão SD, latência da API, MQTT, IA) e avisa no painel e no Telegram quando algo foge do padrão ou vai quebrar ("cartão SD cheio em ~3 dias"). Veja [Observabilidade com IA](#observabilidade-com-ia-sentinela).
 - **Protege os próprios dados:** cada leitura sai do ESP32 assinada (HMAC-SHA256 + contador contra repetição), o broker exige senha por sensor, e um **IDS com IA** no Pi vigia o tráfego MQTT (força bruta, inundação, clientes novos e padrões fora do normal). Veja [Segurança](#segurança).
 
 ## Números do modelo
@@ -138,7 +139,7 @@ O treino usa o TensorFlow (imagem `trainer`, publicada pelo CI para arm64), com 
 - **Incidente aberto:** mensagem com o motivo, as leituras e o link do painel. Uns 45 s depois, a **explicação do assistente** chega como resposta na mesma conversa.
 - **Incidente encerrado:** "voltou ao normal depois de X min", também como resposta.
 - **Alertas do sistema** (Prometheus → Alertmanager): sensor silencioso, broker fora do ar, IA parada, API lenta...
-- **Comandos:** `/status`, `/incidentes`, `/seguranca`, `/pergunte <texto>` (ou a pergunta direto, sem comando; `/pergunte quarto: ...` escolhe o sensor).
+- **Comandos:** `/status`, `/incidentes`, `/seguranca`, `/sistema`, `/pergunte <texto>` (ou a pergunta direto, sem comando; `/pergunte quarto: ...` escolhe o sensor).
 - **Anti-spam:** no máximo um aviso de incidente por sensor a cada 10 min (`TELEGRAM_COOLDOWN_MIN`).
 - **Privado:** o bot só obedece ao chat configurado; qualquer outro recebe uma recusa.
 
@@ -157,6 +158,30 @@ docker compose --profile observability up -d
 ```
 
 O Alertmanager (`http://<ip-do-pi>:9093`) agrupa e deduplica os alertas e os entrega ao backend, que manda ao Telegram. Assim o token do bot fica num lugar só. Para silenciar um alerta durante uma manutenção, use a página do Alertmanager.
+
+## Observabilidade com IA (sentinela)
+
+O serviço `sentinel` olha o sistema inteiro a cada minuto e diz, em português, **o que está estranho e qual é o normal**. Ele lê:
+- o próprio Pi, direto do `/proc` e do `/sys` (só leitura): CPU, memória, carga, temperatura, limitação do firmware e espaço do cartão SD;
+- o Prometheus: latência e erros da API, mensagens MQTT, tempo da IA, memória e event loop do backend, serviços fora do ar e sensores sem leitura.
+
+Ele trabalha em três camadas:
+
+| Camada | Quando avisa | Exemplo |
+|---|---|---|
+| **Limites do Pi** (desde o 1º minuto) | temperatura ≥ 80 °C, fonte fraca (subtensão), CPU freada, cartão ≥ 90 % | "🔌 Raspberry Pi limitado agora: subtensão (fonte fraca) · 💡 use a fonte oficial de 27 W" |
+| **Previsão** | a tendência de temperatura, memória ou disco cruza o limite em breve | "📈 Cartão SD usado deve chegar a 90 % em ~3,2 dias" |
+| **IA de anomalias** (depois de 24 h aprendendo) | 3 minutos seguidos fora do padrão aprendido, mesmo sem nenhum limite fixo | "🧠 Sistema fora do padrão · Latência da API (p95) 900 ms (normal 9–12 ms) · Atraso do event loop 350 ms (normal 11–12 ms)" |
+
+A IA é um Isolation Forest em numpy (o mesmo do IDS) sobre as 14 métricas em escala log, mais uma checagem de "além do maior/menor valor já visto". Ela pega combinações que nenhuma regra fixa pegaria, como sensores parados com o resto saudável ou a API lenta com a CPU normal, e retreina sozinha uma vez por dia com a última semana. Quando o sistema volta ao normal, ela avisa também.
+
+<p align="center"><img src="docs/sistema-pi7.png" width="560" alt="Aba Sistema na tela de 7 polegadas: cada métrica com a faixa normal aprendida"></p>
+
+**Onde ver:** aba **Sistema** do painel, com cada métrica, a faixa normal e a previsão (a aba continua aparecendo mesmo quando nenhum sensor está conectado); `/sistema` no Telegram; linha "Sistema" no Grafana.
+
+O Prometheus (perfil `observability`) é opcional: sem ele, a sentinela vigia só as métricas do Pi. No modo seguro do MQTT, rode `bash scripts/setup-mqtt-security.sh <seus sensores>` de novo para criar o usuário `sentinel` (as senhas e chaves que já existem são mantidas).
+
+> O retreino semanal (domingo, 3 h) usa bastante CPU e pode aparecer uma vez como "fora do padrão" com a CPU alta. É esperado.
 
 ## Observabilidade da camada 7
 
@@ -288,8 +313,8 @@ Cada push no GitHub roda o workflow [CI](.github/workflows/ci.yml):
 
 | Job | O que verifica |
 |---|---|
-| **Backend** | tipos, build e **35 testes** (`node:test`): validação de payloads, incidentes no SQLite, contexto do assistente, Telegram, assinatura HMAC (vetor gerado pelo código C do firmware), replay, modos enforce/monitor/off e a API inteira de ponta a ponta (validação, métricas, `X-Request-Id`, SSE, webhook) |
-| **IA** | **43 testes** (`pytest`): IDS (parser do log real do Mosquitto, regras, Isolation Forest, aprendizado) e com o modelo LiteRT real: treino e inferência geram o mesmo vetor, zero falso alarme em 6 h de dados limpos, detecção de cada tipo de evento, regras de falha de sensor, limpeza dos incidentes no retreino, regras de decisão, agenda semanal, troca de modelo sem reiniciar e proteção contra *path traversal* ao gravar modelos |
+| **Backend** | tipos, build e **38 testes** (`node:test`): validação de payloads, incidentes no SQLite, contexto do assistente, Telegram, assinatura HMAC (vetor gerado pelo código C do firmware), replay, modos enforce/monitor/off e a API inteira de ponta a ponta (validação, métricas, `X-Request-Id`, SSE, webhook) |
+| **IA** | **51 testes** (`pytest`): sentinela (leitura do Pi, previsão, limites, API lenta, sensores parados, sem Prometheus), IDS (parser do log real do Mosquitto, regras, Isolation Forest, aprendizado) e com o modelo LiteRT real: treino e inferência geram o mesmo vetor, zero falso alarme em 6 h de dados limpos, detecção de cada tipo de evento, regras de falha de sensor, limpeza dos incidentes no retreino, regras de decisão, agenda semanal, troca de modelo sem reiniciar e proteção contra *path traversal* ao gravar modelos |
 | **Painel** | tipos e build de produção |
 | **Firmware** | compila o ESP32-C3 com PlatformIO |
 | **Configurações** | `docker compose config`, `promtool` (Prometheus e regras), `amtool` (Alertmanager), `nginx -t` e `shellcheck` |
@@ -352,6 +377,8 @@ No simulador, digite `s` (pico), `p` (porta aberta), `h` (aquecedor) ou `g` (fal
 | `envmon/_security/rejected` | backend | `{"deviceId","reason","ts"}` de cada leitura descartada |
 | `envmon/_ids/event` | IDS | `{"kind","deviceId","detail"}` de cada detecção |
 | `envmon/_ids/status` | IDS (retido) | aprendendo/ativo, progresso, limiar, última pontuação |
+| `envmon/_sentinel/event` | sentinela | `{"kind","title","detail"}` de cada alerta do sistema |
+| `envmon/_sentinel/status` | sentinela (retido) | estado, saúde de cada métrica, previsões |
 
 ### API REST
 
@@ -368,15 +395,16 @@ No simulador, digite `s` (pico), `p` (porta aberta), `h` (aquecedor) ou `g` (fal
 | `GET /api/assistant/status` | Ollama no ar? modelo baixado? ocupado? |
 | `GET /api/assistant/context?deviceId` | o texto exato que o modelo recebe |
 | `GET /api/security?hours` | modo da assinatura, sensores com chave, estado do IDS, resumo e últimos eventos |
+| `GET /api/system?hours` | saúde do sistema pela sentinela (cada métrica, faixa normal, previsão) e alertas |
 | `GET /api/metrics` | métricas Prometheus (só dentro da rede do Docker; o nginx bloqueia de fora) |
 
-Eventos Socket.IO: `reading`, `score`, `alert`, `device`, `inference`, `security`, `ids`.
+Eventos Socket.IO: `reading`, `score`, `alert`, `device`, `inference`, `security`, `ids`, `sentinel`, `ops`.
 
 ### Estrutura
 
 ```
 firmware/    ESP32-C3 (Arduino/PlatformIO): BME280 -> MQTT assinado (HMAC), reconexão, Last Will
-ml/          features, gerador sintético, treino + export LiteRT int8, retreino semanal, inferência, IDS, simuladores
+ml/          features, gerador sintético, treino + export LiteRT int8, retreino semanal, inferência, IDS, sentinela, simuladores
 backend/     NestJS: ingestão MQTT, SQLite (node:sqlite), REST, Socket.IO, métricas, rate limit, assistente (Ollama)
 dashboard/   React + Vite + Recharts, PWA, layout para 800x480; nginx com proteção L7
 observability/  Prometheus (coleta + alertas), Alertmanager (rotas) e Grafana (painel provisionado)
@@ -444,6 +472,7 @@ Não exponha as portas 80 e 1883 para a internet: a assinatura protege a integri
 - [x] Mensagens assinadas (HMAC-SHA256 + anti-replay) e broker com senha e permissões por sensor
 - [x] IDS do tráfego MQTT no Pi: regras + Isolation Forest, alertas no painel, Telegram e Grafana
 - [x] Início automático ao ligar o Pi (systemd)
+- [x] Observabilidade com IA: sentinela que aprende o normal do Pi e dos serviços, prevê problemas e explica desvios
 
 **Pendente**
 

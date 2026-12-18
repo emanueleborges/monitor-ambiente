@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { config } from '../config';
-import { Alert, Device, Reading, Score, SecurityEvent } from './types';
+import { Alert, Device, OpsEvent, Reading, Score, SecurityEvent } from './types';
 
 /**
  * Persistência em SQLite usando o módulo nativo do Node (node:sqlite):
@@ -53,6 +53,12 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         kind TEXT NOT NULL, device_id TEXT, action TEXT NOT NULL, detail TEXT
       );
       CREATE INDEX IF NOT EXISTS security_events_ts ON security_events(ts);
+      -- Saúde do sistema: alertas da sentinela (observabilidade com IA)
+      CREATE TABLE IF NOT EXISTS ops_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL,
+        title TEXT NOT NULL, detail TEXT
+      );
+      CREATE INDEX IF NOT EXISTS ops_events_ts ON ops_events(ts);
     `);
 
     const s = (sql: string) => this.db.prepare(sql);
@@ -102,6 +108,8 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       securityEvents: s(`SELECT * FROM security_events WHERE ts >= ? ORDER BY ts DESC, id DESC LIMIT ?`),
       securitySummary: s(`SELECT source, kind, action, COUNT(*) AS n, MAX(ts) AS last_ts FROM security_events
                           WHERE ts >= ? GROUP BY source, kind, action ORDER BY n DESC`),
+      insertOpsEvent: s(`INSERT INTO ops_events (ts, kind, title, detail) VALUES (?, ?, ?, ?)`),
+      opsEvents: s(`SELECT * FROM ops_events WHERE ts >= ? ORDER BY ts DESC, id DESC LIMIT ?`),
       counts: s(`SELECT (SELECT COUNT(*) FROM readings) AS readings, (SELECT COUNT(*) FROM scores) AS scores,
                         (SELECT COUNT(*) FROM alerts) AS alerts`),
     };
@@ -161,6 +169,17 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       e.ts, e.source, e.kind, e.deviceId, e.action, e.detail == null ? null : JSON.stringify(e.detail),
     );
     return { ...e, id: Number(res.lastInsertRowid) };
+  }
+
+  insertOpsEvent(e: Omit<OpsEvent, 'id'>): OpsEvent {
+    const res = this.stmt.insertOpsEvent.run(e.ts, e.kind, e.title, e.detail == null ? null : JSON.stringify(e.detail));
+    return { ...e, id: Number(res.lastInsertRowid) };
+  }
+
+  opsEvents(since: number, limit: number): OpsEvent[] {
+    return (this.stmt.opsEvents.all(since, limit) as any[]).map((r) => ({
+      id: r.id, ts: r.ts, kind: r.kind, title: r.title, detail: r.detail ? JSON.parse(r.detail) : null,
+    }));
   }
 
   // ---------- leitura ----------
@@ -256,6 +275,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     this.db.prepare(`DELETE FROM scores WHERE ts < ?`).run(cutoff);
     this.db.prepare(`DELETE FROM alerts WHERE start_ts < ? AND end_ts IS NOT NULL`).run(cutoff);
     this.db.prepare(`DELETE FROM security_events WHERE ts < ?`).run(cutoff);
+    this.db.prepare(`DELETE FROM ops_events WHERE ts < ?`).run(cutoff);
   }
 
   private mapReading(r: any): Reading | null {

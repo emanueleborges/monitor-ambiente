@@ -80,6 +80,13 @@ export class MetricsService {
     registers: [this.registry],
   });
 
+  readonly opsEvents = new Counter({
+    name: 'envmon_ops_events_received_total',
+    help: 'Alertas da sentinela (saúde do sistema) recebidos pelo backend, por tipo',
+    labelNames: ['kind'] as const,
+    registers: [this.registry],
+  });
+
   // ---- Domínio: sensores e incidentes ----
   readonly deviceLastSeen = new Gauge({
     name: 'envmon_device_last_seen_timestamp_seconds',

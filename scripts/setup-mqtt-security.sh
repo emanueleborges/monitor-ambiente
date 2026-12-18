@@ -37,7 +37,7 @@ python3 - "$CRED" "$ROTATE" "${SENSORS[@]}" <<'PY'
 import json, os, secrets, sys
 path, rotate, sensors = sys.argv[1], sys.argv[2] == "1", sys.argv[3:]
 data = json.load(open(path)) if os.path.exists(path) else {"services": {}, "sensors": {}}
-for svc in ("backend", "inference", "ids", "simulator"):
+for svc in ("backend", "inference", "ids", "sentinel", "simulator"):
     data["services"].setdefault(svc, secrets.token_hex(16))
 for s in sensors:
     if rotate or s not in data["sensors"]:
@@ -58,7 +58,7 @@ read_cred() { python3 -c "import json,sys; d=json.load(open('$CRED')); print($1)
 
 set_env MOSQUITTO_CONF mosquitto.secure.conf
 set_env SIGNATURE_MODE "$MODE"
-for svc in backend inference ids simulator; do
+for svc in backend inference ids sentinel simulator; do
   set_env "MQTT_$(echo "$svc" | tr '[:lower:]' '[:upper:]')_PASSWORD" "$(read_cred "d['services']['$svc']")"
 done
 chmod 600 .env
@@ -71,10 +71,11 @@ pairs = list(d['services'].items()) + [(k, v['password']) for k, v in d['sensors
 print(' && '.join(f'mosquitto_passwd -b /m/passwd {shlex.quote(u)} {shlex.quote(p)}' for u, p in pairs))
 ")
 docker run --rm -v "$PWD/mosquitto:/m" eclipse-mosquitto:2 sh -c \
-  "rm -f /m/passwd && touch /m/passwd && $USERS_ARGS && chown 1883:1883 /m/passwd && chmod 0600 /m/passwd"
+  "umask 077 && rm -f /m/passwd && touch /m/passwd && $USERS_ARGS && chown 1883:1883 /m/passwd && chmod 0600 /m/passwd"
 
 echo "==> Reiniciando broker e serviços com as credenciais novas"
-docker compose up -d --force-recreate mosquitto backend inference ids
+docker compose up -d --force-recreate mosquitto backend inference ids sentinel
+docker compose restart dashboard   # painéis antigos guardam o IP velho do backend
 grep -qx simulator <<< "$(docker compose ps --services --status running)" && docker compose --profile demo up -d --force-recreate simulator
 
 echo

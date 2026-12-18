@@ -122,3 +122,13 @@ groups:
         annotations:
           summary: "Leituras de {{ $labels.device }} sendo descartadas há 15 min: firmware sem a chave nova ou alguém insistindo"
 
+  - name: sentinela
+    rules:
+      # Os alertas da IA vão para o Telegram pelo backend; aqui só o "quem vigia o vigia".
+      - alert: SentinelaForaDoAr
+        expr: up{job="sentinel"} == 0
+        for: 3m
+        labels: { severity: warning }
+        annotations:
+          summary: "Sentinela parada: a saúde do Pi e dos serviços não está sendo vigiada pela IA"
+

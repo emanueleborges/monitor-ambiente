@@ -4,7 +4,7 @@ import { config } from '../config';
 import { MetricsService } from '../observability/metrics.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { StorageService } from '../storage/storage.service';
-import { Alert, SecurityEvent } from '../storage/types';
+import { Alert, OpsEvent, SecurityEvent } from '../storage/types';
 
 /** Escapa texto para o modo HTML do Telegram. */
 export const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -14,6 +14,7 @@ const HELP = [
   '/status: leituras atuais de todos os sensores',
   '/incidentes: últimos incidentes',
   '/seguranca: eventos de segurança das últimas 24 h',
+  '/sistema: saúde do Pi e dos serviços (vigiada pela IA)',
   '/pergunte &lt;texto&gt;: pergunta ao assistente (ex.: /pergunte por que deu o último alerta?)',
   'Ou mande a pergunta direto, sem comando.',
 ].join('\n');
@@ -234,6 +235,7 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
     if (cmd === '/status') return void this.send('command', this.statusText());
     if (cmd === '/incidentes') return void this.send('command', this.alertsText());
     if (cmd === '/seguranca' || cmd === '/segurança') return void this.send('command', this.securityText());
+    if (cmd === '/sistema') return void this.send('command', this.systemText());
     if (cmd === '/pergunte' || cmd === null) {
       if (!arg) return void this.send('command', 'Escreva a pergunta depois do comando. Ex.: /pergunte está tudo normal?');
       const devices = this.storage.devices();
@@ -302,6 +304,44 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
     return (await this.send('security', text)) != null;
   }
 
+  /** Alerta da sentinela (saúde do sistema). A sentinela já evita repetir; aqui só formata. */
+  async notifyOps(ev: OpsEvent): Promise<boolean> {
+    if (!this.enabled) return false;
+    const d = (ev.detail ?? {}) as Record<string, any>;
+    const top = Array.isArray(d.top) ? (d.top as any[]).map((t) => `• ${esc(t?.text ?? '')}`) : [];
+    const text = [
+      `${OPS_ICON[ev.kind] ?? '🩺'} <b>${esc(ev.title)}</b>`,
+      ...top,
+      d.hint ? `💡 ${esc(d.hint)}` : '',
+      ev.kind === 'anomaly' ? 'Use /sistema para ver todas as métricas.' : '',
+      config.dashboardUrl ? `${esc(config.dashboardUrl)}/#sistema` : '',
+    ].filter(Boolean).join('\n');
+    return (await this.send('ops', text)) != null;
+  }
+
+  private systemText(): string {
+    const st = this.realtime?.sentinelStatus as any;
+    if (!st?.online) return '🩺 A sentinela não está rodando (serviço <code>sentinel</code>).';
+    const head =
+      st.state === 'learning'
+        ? `🩺 <b>Sistema</b>: IA aprendendo o normal (${Math.round((st.progress ?? 0) * 100)}% de ${st.learnHours ?? 24} h)`
+        : st.state === 'anomaly'
+          ? '🩺 <b>Sistema fora do padrão</b>'
+          : '🩺 <b>Sistema normal</b>';
+    const icon = (s: string) => (s === 'critical' ? '🔴' : s === 'warning' ? '🟡' : s === 'ok' ? '🟢' : '⚪');
+    const lines = ((st.metrics ?? []) as any[])
+      .filter((m) => m && m.value != null)
+      .map((m) => {
+        const v = Number(m.value);
+        const val = Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2);
+        const normal = Array.isArray(m.normal) ? ` (normal ${fmt(m.normal[0], 1)}–${fmt(m.normal[1], 1)})` : '';
+        return `${icon(m.state)} ${esc(m.label)}: <b>${val}${esc(m.unit ?? '')}</b>${normal}`;
+      });
+    const recent = this.storage.opsEvents(Date.now() - 86_400_000, 3).map((e) => `• ${time(e.ts)} ${esc(e.title)}`);
+    return [head, st.prometheus === false ? '⚠️ Prometheus desligado: só métricas do Pi' : '', ...lines,
+      recent.length ? '\n<b>Últimos alertas (24 h)</b>' : '', ...recent].filter(Boolean).join('\n');
+  }
+
   private securityText(): string {
     const since = Date.now() - 86_400_000;
     const summary = this.storage.securitySummary(since);
@@ -362,4 +402,8 @@ export const SECURITY_TEXT: Record<string, { icon: string; title: string }> = {
   new_ip: { icon: '📍', title: 'IP novo conectando no broker' },
   acl_denied: { icon: '⛔', title: 'tentativa de publicar em tópico proibido' },
   anomaly: { icon: '🧠', title: 'tráfego MQTT fora do padrão (IA)' },
+};
+
+const OPS_ICON: Record<string, string> = {
+  pi_hot: '🌡️', pi_power: '🔌', disk_full: '💾', forecast: '📈', anomaly: '🧠', recovered: '✅',
 };

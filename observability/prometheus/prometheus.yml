@@ -25,6 +25,10 @@ scrape_configs:
     static_configs:
       - targets: ["ids:9102"]
 
+  - job_name: sentinel          # observabilidade com IA (saúde do Pi e dos serviços)
+    static_configs:
+      - targets: ["sentinel:9103"]
+
   - job_name: prometheus
     static_configs:
       - targets: ["localhost:9090"]
