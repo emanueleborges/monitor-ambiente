@@ -1,5 +1,5 @@
 # Retreino semanal no Raspberry Pi 5 (arm64). Pesado (TensorFlow ~600 MB), mas roda só uma vez por semana.
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 TF_CPP_MIN_LOG_LEVEL=2 HOME=/tmp KERAS_HOME=/tmp/keras
 

@@ -1,5 +1,5 @@
 # Inferência (LiteRT), IDS e simuladores — imagem multi-arquitetura, roda no Pi 5 (arm64)
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1
 COPY requirements.lock .
