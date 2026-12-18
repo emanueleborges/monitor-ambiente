@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import type { Alert, Device, InferenceStatus, LiveScore, Reading, ScorePoint, Stats } from './types';
+import type { Alert, Device, IdsStatus, InferenceStatus, LiveScore, OpsEvent, Reading, ScorePoint, SecurityEvent, SecurityOverview, SentinelStatus, Stats, SystemOverview } from './types';
 
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(path);
@@ -118,4 +118,46 @@ export function useSeries(deviceId: string | null, rangeMs: number) {
   }, [deviceId, rangeMs, live, load]);
 
   return { readings, scores, alerts, stats, loading, reload: load };
+}
+
+/** Segurança: modo da assinatura, estado do IDS e eventos das últimas 24 h (ao vivo pelo socket). */
+export function useSecurity() {
+  const [data, setData] = useState<SecurityOverview | null>(null);
+  const refresh = useCallback(() => {
+    get<SecurityOverview>('/api/security?hours=24').then(setData).catch(() => {});
+  }, []);
+  useEffect(() => {
+    refresh();
+    const s = getSocket();
+    const onEvent = (e: SecurityEvent) =>
+      setData((d) => (d ? { ...d, events: [e, ...d.events.filter((x) => x.id !== e.id)].slice(0, 100) } : d));
+    const onIds = (ids: IdsStatus) => setData((d) => (d ? { ...d, ids } : d));
+    const timer = setInterval(refresh, 60_000); // resumo (contagens) a cada minuto
+    s.on('security', onEvent);
+    s.on('ids', onIds);
+    return () => {
+      clearInterval(timer);
+      s.off('security', onEvent);
+      s.off('ids', onIds);
+    };
+  }, [refresh]);
+  return data;
+}
+
+/** Saúde do sistema vista pela sentinela (IA), ao vivo pelo socket. */
+export function useSystem() {
+  const [data, setData] = useState<SystemOverview | null>(null);
+  useEffect(() => {
+    get<SystemOverview>('/api/system?hours=24').then(setData).catch(() => {});
+    const s = getSocket();
+    const onStatus = (sentinel: SentinelStatus) => setData((d) => ({ events: d?.events ?? [], sentinel }));
+    const onEvent = (e: OpsEvent) => setData((d) => ({ sentinel: d?.sentinel ?? null, events: [e, ...(d?.events ?? [])].slice(0, 50) }));
+    s.on('sentinel', onStatus);
+    s.on('ops', onEvent);
+    return () => {
+      s.off('sentinel', onStatus);
+      s.off('ops', onEvent);
+    };
+  }, []);
+  return data;
 }

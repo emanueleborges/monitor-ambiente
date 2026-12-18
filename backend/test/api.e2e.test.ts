@@ -87,3 +87,12 @@ test('webhook do Alertmanager aceita o formato v4', async () => {
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { received: 1 });
 });
+
+test('GET /api/security mostra o modo e os eventos', async () => {
+  const r = await fetch(`${base}/api/security?hours=2`);
+  assert.equal(r.status, 200);
+  const b = (await r.json()) as any;
+  assert.equal(b.mode, 'off');
+  assert.equal(b.hours, 2);
+  assert.ok(Array.isArray(b.events) && Array.isArray(b.summary));
+});

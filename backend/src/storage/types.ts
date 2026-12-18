@@ -37,3 +37,26 @@ export interface Device {
   lastSeen: number | null;
   firstSeen: number;
 }
+
+/** Evento de segurança: mensagem rejeitada na verificação de assinatura ou detecção do IDS. */
+export interface SecurityEvent {
+  id: number;
+  ts: number;
+  source: 'signature' | 'ids';
+  /** unknown_device | missing_signature | bad_signature | replay | device_mismatch | brute_force | flood | ... */
+  kind: string;
+  deviceId: string | null;
+  /** rejected (descartada) | allowed (modo monitor) | detected (IDS) */
+  action: 'rejected' | 'allowed' | 'detected';
+  detail: Record<string, unknown> | null;
+}
+
+/** Alerta da sentinela (observabilidade com IA): saúde do Pi e dos serviços. */
+export interface OpsEvent {
+  id: number;
+  ts: number;
+  /** pi_hot | pi_power | disk_full | forecast | anomaly | recovered */
+  kind: string;
+  title: string;
+  detail: Record<string, unknown> | null;
+}

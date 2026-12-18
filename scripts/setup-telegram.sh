@@ -72,7 +72,9 @@ curl -fsS "$API/bot$TOKEN/getUpdates?offset=$LAST&timeout=0" >/dev/null || true
 
 set_env TELEGRAM_BOT_TOKEN "$TOKEN"
 set_env TELEGRAM_CHAT_ID "$CHAT_ID"
-grep -q '^DASHBOARD_URL=.\+' .env || set_env DASHBOARD_URL "http://$(hostname).local"
+# Revisado (hotspot do Sonar "clear-text protocol"): é só um link para o painel na rede local, que não tem TLS
+# por padrão e não recebe credenciais. Para acesso de fora de casa, use VPN ou um proxy HTTPS (README > Segurança).
+grep -q '^DASHBOARD_URL=.\+' .env || set_env DASHBOARD_URL "http://$(hostname).local"  # NOSONAR
 chmod 600 .env
 echo "Gravado no .env (que não vai para o GitHub)."
 

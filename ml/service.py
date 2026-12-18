@@ -1,11 +1,12 @@
 """Serviço de inferência no Raspberry Pi 5 (IA na borda, sem nuvem).
 
-Assina  envmon/+/telemetry
+Assina  envmon/+/verified          leituras que o backend já conferiu (assinatura e contador)
 Publica envmon/<device>/anomaly   a cada leitura, com a pontuação do modelo
         envmon/_inference/status  (retido) com as informações do modelo carregado
 
 Variáveis de ambiente:
   MQTT_URL     mqtt://mosquitto:1883     (aceita mqtt://usuario:senha@host:porta)
+  MQTT_USERNAME / MQTT_PASSWORD           credenciais no modo seguro do broker
   MODEL_DIRS   /models:/app/models   (a primeira pasta com modelo vence; /models é o retreinado no Pi)
   METRICS_PORT 9101   (métricas Prometheus em http://inference:9101/metrics)
 """
@@ -19,13 +20,14 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
+
 
 import numpy as np
 import paho.mqtt.client as mqtt
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 from envmon_ml.features import FEATURES, HISTORY, WINDOW, Normalizer, feature_slices, vectorize, BASELINE
+from envmon_ml.mqtt_util import broker
 
 try:
     from ai_edge_litert.interpreter import Interpreter
@@ -229,7 +231,7 @@ def main() -> None:
     else:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), handlers=[handler])
-    url = urlparse(os.getenv("MQTT_URL", "mqtt://localhost:1883"))
+    host, port, user, password = broker(os.getenv("MQTT_URL", "mqtt://localhost:1883"))
     default_dirs = os.getenv("MODEL_DIR", str(Path(__file__).parent / "models"))
     dirs = [Path(p) for p in os.getenv("MODEL_DIRS", default_dirs).split(":") if p]
 
@@ -240,8 +242,8 @@ def main() -> None:
              det.meta["version"], holder.dir, det.meta["model_bytes"], det.threshold, det.window)
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"envmon-inference-{os.getpid()}")
-    if url.username:
-        client.username_pw_set(url.username, url.password)
+    if user:
+        client.username_pw_set(user, password)
     client.will_set("envmon/_inference/status", json.dumps({"online": False}), qos=1, retain=True)
 
     def publish_status(c):
@@ -251,9 +253,10 @@ def main() -> None:
         if rc.is_failure:
             log.error("falha ao conectar no broker: %s", rc)
             return
-        log.info("conectado em %s:%s", url.hostname, url.port or 1883)
+        log.info("conectado em %s:%s%s", host, port, f" como {user}" if user else "")
         M_MQTT.set(1)
-        c.subscribe("envmon/+/telemetry", qos=0)
+        # Só leituras aceitas pelo backend: mensagem forjada ou repetida não chega à IA.
+        c.subscribe("envmon/+/verified", qos=0)
         publish_status(c)
 
     in_alert: dict[str, bool] = {}
@@ -308,7 +311,7 @@ def main() -> None:
 
     while True:
         try:
-            client.connect(url.hostname or "localhost", url.port or 1883, keepalive=30)
+            client.connect(host, port, keepalive=30)
             break
         except OSError as e:
             log.warning("broker indisponível (%s), tentando de novo em 3 s", e)
