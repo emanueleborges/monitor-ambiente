@@ -1,4 +1,4 @@
-import { METRICS, type Alert, type InferenceStatus, type LiveScore, type Metric, type Stats } from '../types';
+import { METRICS, type Alert, type EdgeResult, type InferenceStatus, type LiveScore, type Metric, type Stats } from '../types';
 import { duration, num } from '../format';
 
 export function StatTile({ metric, value, stats }: { metric: Metric; value: number | null | undefined; stats: Stats | null }) {
@@ -23,9 +23,12 @@ export function StatTile({ metric, value, stats }: { metric: Metric; value: numb
 
 type AiState = 'offline' | 'warmup' | 'normal' | 'alert';
 
-export function AiTile({ score, inference, openAlert, now }: {
-  score: LiveScore | null; inference: InferenceStatus | null; openAlert: Alert | null; now: number;
+const LABEL: Record<string, string> = { temperature: 'temperatura', humidity: 'umidade', pressure: 'pressão' };
+
+export function AiTile({ score, inference, openAlert, now, edge }: {
+  score: LiveScore | null; inference: InferenceStatus | null; openAlert: Alert | null; now: number; edge?: EdgeResult | null;
 }) {
+  const edgeFresh = edge && now - edge.ts < 30_000 ? edge : null;
   const fresh = score && now - score.ts < 30_000;
   let state: AiState = 'normal';
   if (!inference?.online) state = 'offline';
@@ -53,6 +56,14 @@ export function AiTile({ score, inference, openAlert, now }: {
         {state === 'alert' && openAlert && <> · há {duration(now - openAlert.startTs)}</>}
         {state === 'normal' && ratio != null && <> · {num(ratio * 100, 0)}% do limiar</>}
       </div>
+      {edgeFresh && (
+        <div className={`tile-edge ${edgeFresh.anomaly ? 'edge-alert' : ''}`} title="O mesmo modelo rodando dentro do ESP32-C3">
+          <span aria-hidden>{edgeFresh.anomaly ? '⚠' : '✓'}</span> no sensor:{' '}
+          {edgeFresh.anomaly
+            ? `anomalia${edgeFresh.worst ? ` (${LABEL[edgeFresh.worst] ?? edgeFresh.worst})` : ''}`
+            : `normal · ${num(edgeFresh.score * 100, 0)}%`}
+        </div>
+      )}
     </section>
   );
 }

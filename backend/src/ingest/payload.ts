@@ -16,7 +16,13 @@ export function parseTelemetry(deviceId: string, raw: unknown, receivedAt: numbe
   const humidity = num(o.humidity);
   const pressure = num(o.pressure);
   if (temperature == null || humidity == null || pressure == null) return null;
-  return { deviceId, ts: receivedAt, temperature, humidity, pressure, rssi: num(o.rssi) };
+  const reading: Reading = { deviceId, ts: receivedAt, temperature, humidity, pressure, rssi: num(o.rssi) };
+  const edgeScore = num(o.edgeScore);
+  if (edgeScore != null && edgeScore >= 0 && typeof o.edgeAnomaly === 'boolean') {
+    const worst = ['temperature', 'humidity', 'pressure'].includes(o.edgeWorst as string) ? (o.edgeWorst as string) : null;
+    reading.edge = { score: edgeScore, anomaly: o.edgeAnomaly, worst, ts: receivedAt };
+  }
+  return reading;
 }
 
 /** Valida a saída do serviço de inferência. */

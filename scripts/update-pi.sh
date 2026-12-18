@@ -10,7 +10,9 @@ command -v rsync >/dev/null || sudo apt-get install -y rsync
 BACKUP="$DIR.bak-$(date +%Y%m%d-%H%M%S)"
 
 echo "==> Backup da versão atual em $BACKUP"
-cp -a "$DIR" "$BACKUP"
+# mosquitto/passwd pertence ao usuário do broker (1883) e não é legível por você; ele é refeito a partir
+# de secrets/ por scripts/setup-mqtt-security.sh, então fica fora do backup em vez de abortar a atualização.
+rsync -a --exclude /mosquitto/passwd "$DIR/" "$BACKUP/"
 
 echo "==> Extraindo a versão nova"
 TMP=$(mktemp -d)
@@ -24,7 +26,9 @@ SRC="$TMP/env-monitor-ai"
 [ -f "$DIR/firmware/include/config.h" ] && cp "$DIR/firmware/include/config.h" "$SRC/firmware/include/config.h"
 [ -f "$DIR/LICENSE" ] && ! grep -q '\[SEU NOME\]' "$DIR/LICENSE" && cp "$DIR/LICENSE" "$SRC/LICENSE"
 
-rsync -a --delete --exclude .git --exclude node_modules --exclude dist --exclude "audit-assistant-*.txt" "$SRC/" "$DIR/"
+# secrets/ e mosquitto/passwd: senhas e chaves do modo seguro (nunca vêm no zip, nunca são apagadas)
+rsync -a --delete --exclude .git --exclude node_modules --exclude dist --exclude "audit-assistant-*.txt" \
+  --exclude /secrets/ --exclude /mosquitto/passwd "$SRC/" "$DIR/"
 rm -rf "$TMP"
 
 if [ -f "$DIR/.env" ] && ! grep -q '^ASSISTANT_MODEL=' "$DIR/.env"; then

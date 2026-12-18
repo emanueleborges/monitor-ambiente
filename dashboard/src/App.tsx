@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useDevices, useSeries } from './api';
+import { useDevices, useSecurity, useSeries, useSystem } from './api';
 import { AiTile, StatTile } from './components/Tiles';
 import { MetricChart, ScoreChart } from './components/Charts';
 import { AlertsList, DataTable } from './components/Lists';
 import { AssistantPanel } from './components/Assistant';
+import { SecurityPanel } from './components/Security';
+import { SystemPanel } from './components/System';
 import { ago, dayTime } from './format';
 import type { Alert, Metric } from './types';
 
@@ -14,7 +16,8 @@ const RANGES = [
   { label: '24 h', ms: 24 * 3_600_000 },
 ];
 
-type Tab = Metric | 'score' | 'alerts' | 'assistant' | 'table';
+type Tab = Metric | 'score' | 'alerts' | 'assistant' | 'security' | 'system' | 'table';
+type SideTab = 'alerts' | 'assistant' | 'security' | 'system';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'temperature', label: 'Temp.' },
   { id: 'humidity', label: 'Umid.' },
@@ -22,6 +25,8 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'score', label: 'IA' },
   { id: 'alerts', label: 'Incidentes' },
   { id: 'assistant', label: 'Assistente' },
+  { id: 'security', label: 'Segurança' },
+  { id: 'system', label: 'Sistema' },
   { id: 'table', label: 'Tabela' },
 ];
 
@@ -51,9 +56,15 @@ export default function App() {
   const { devices, inference, connected } = useDevices();
   const [deviceId, setDeviceId] = useState<string | null>(() => localStorageGet('envmon.device'));
   const [rangeMs, setRangeMs] = useState(() => Number(localStorageGet('envmon.range')) || RANGES[1].ms);
-  const [tab, setTab] = useState<Tab>('temperature');
+  // Link do Telegram (…/#seguranca) abre direto na aba de segurança.
+  const hash = typeof location === 'undefined' ? '' : location.hash;
+  const fromHash = hash === '#seguranca' ? 'security' : hash === '#sistema' ? 'system' : null;
+  const [tab, setTab] = useState<Tab>(fromHash ?? 'temperature');
   const [showTable, setShowTable] = useState(false);
-  const [sideTab, setSideTab] = useState<'alerts' | 'assistant'>('alerts');
+  const [sideTab, setSideTab] = useState<SideTab>(fromHash ?? 'alerts');
+  const security = useSecurity();
+  const system = useSystem();
+  const systemIssue = system?.sentinel?.online && (system.sentinel.state === 'anomaly' || (system.sentinel.metrics ?? []).some((m) => m.state === 'critical'));
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   const compact = useCompact();
   const now = useNow();
@@ -77,6 +88,8 @@ export default function App() {
     setSideTab('assistant');
   };
   const clearPending = useCallback(() => setPendingQuestion(null), []);
+  // Eventos de segurança na última hora (contador na aba)
+  const recentSecurity = security?.events.filter((e) => now - e.ts < 3_600_000 && e.action !== 'allowed').length ?? 0;
 
   const panels: Record<Tab, React.ReactNode> = {
     temperature: <MetricChart metric="temperature" data={readings} alerts={visibleAlerts} from={from} now={now} />,
@@ -85,6 +98,8 @@ export default function App() {
     score: <ScoreChart data={scores} threshold={threshold} alerts={visibleAlerts} from={from} now={now} />,
     alerts: <AlertsList alerts={alerts} now={now} onExplain={explain} />,
     assistant: <AssistantPanel deviceId={deviceId} pending={pendingQuestion} onPendingUsed={clearPending} />,
+    security: <SecurityPanel data={security} now={now} />,
+    system: <SystemPanel data={system} now={now} />,
     table: <DataTable readings={readings} />,
   };
 
@@ -115,9 +130,25 @@ export default function App() {
 
       {!devices.length ? (
         <main className="empty-state">
-          <h1>Nenhum sensor conectado ainda</h1>
-          <p>Ligue o ESP32-C3 ou rode o simulador no Pi:</p>
-          <code>docker compose --profile demo up -d simulator</code>
+          {connected ? (
+            <>
+              <h1>Nenhum sensor conectado ainda</h1>
+              <p>Ligue o ESP32-C3 ou rode o simulador no Pi:</p>
+              <code>docker compose --profile demo up -d simulator</code>
+            </>
+          ) : (
+            <>
+              <h1>Sem conexão com o backend</h1>
+              <p>O painel abriu, mas a API não responde. No Pi:</p>
+              <code>docker compose ps &amp;&amp; docker compose restart backend dashboard</code>
+            </>
+          )}
+          {/* A saúde do sistema continua visível: é justamente quando os sensores somem que ela ajuda. */}
+          {system?.sentinel?.online && (
+            <section className="panel empty-system">
+              <SystemPanel data={system} now={now} />
+            </section>
+          )}
         </main>
       ) : (
         <>
@@ -125,7 +156,7 @@ export default function App() {
             <StatTile metric="temperature" value={device?.latest?.temperature} stats={stats} />
             <StatTile metric="humidity" value={device?.latest?.humidity} stats={stats} />
             <StatTile metric="pressure" value={device?.latest?.pressure} stats={stats} />
-            <AiTile score={device?.latestScore ?? null} inference={inference} openAlert={device?.openAlert ?? null} now={now} />
+            <AiTile score={device?.latestScore ?? null} inference={inference} openAlert={device?.openAlert ?? null} now={now} edge={device?.edge} />
           </section>
 
           {compact ? (
@@ -154,8 +185,14 @@ export default function App() {
                 <div className="side-tabs" role="tablist">
                   <button role="tab" aria-selected={sideTab === 'alerts'} className={sideTab === 'alerts' ? 'active' : ''} onClick={() => setSideTab('alerts')}>Incidentes</button>
                   <button role="tab" aria-selected={sideTab === 'assistant'} className={sideTab === 'assistant' ? 'active' : ''} onClick={() => setSideTab('assistant')}>Assistente</button>
+                  <button role="tab" aria-selected={sideTab === 'security'} className={sideTab === 'security' ? 'active' : ''} onClick={() => setSideTab('security')}>
+                    Segurança{recentSecurity > 0 && <span className="tab-count">{recentSecurity}</span>}
+                  </button>
+                  <button role="tab" aria-selected={sideTab === 'system'} className={sideTab === 'system' ? 'active' : ''} onClick={() => setSideTab('system')}>
+                    Sistema{systemIssue && <span className="tab-count" aria-label="atenção">!</span>}
+                  </button>
                 </div>
-                {sideTab === 'alerts' ? panels.alerts : panels.assistant}
+                {panels[sideTab]}
                 {inference?.modelVersion && (
                   <p className="model-info muted" title={inference.source}>
                     Modelo {inference.modelVersion} · {modelOrigin(inference.source)} · {Math.round((inference.modelBytes ?? 0) / 1024)} KB int8 · LiteRT

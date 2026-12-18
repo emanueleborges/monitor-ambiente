@@ -14,3 +14,4 @@ mosquitto/passwd
 .env
 audit-assistant-*.txt
 dist-test/
+secrets/

@@ -34,3 +34,12 @@ test('pontuação da IA: valida, limita o texto e descarta componentes inválido
   assert.equal(parseScore('sala', { score: 1, threshold: 1, isAnomaly: 'sim' }, 1), null, 'isAnomaly não booleano');
   assert.equal(parseScore('sala', { threshold: 1, isAnomaly: false, source: 'hacker' }, 1)!.source, null);
 });
+
+test('telemetria com a IA do sensor (TinyML): aceita só valores válidos', () => {
+  const base = { temperature: 25, humidity: 60, pressure: 1010 };
+  const r = parseTelemetry('sala', { ...base, edgeScore: 1.42, edgeAnomaly: true, edgeWorst: 'humidity' }, 1000);
+  assert.deepEqual(r?.edge, { score: 1.42, anomaly: true, worst: 'humidity', ts: 1000 });
+  assert.equal(parseTelemetry('sala', { ...base, edgeScore: 0.2, edgeAnomaly: false, edgeWorst: '<script>' }, 1)?.edge?.worst, null);
+  assert.equal(parseTelemetry('sala', { ...base, edgeScore: 'x', edgeAnomaly: true }, 1)?.edge, undefined);
+  assert.equal(parseTelemetry('sala', base, 1)?.edge, undefined); // firmware antigo continua aceito
+});

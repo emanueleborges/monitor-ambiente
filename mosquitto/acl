@@ -1,0 +1,32 @@
+# Permissões por usuário do broker (modo seguro). Não há segredos aqui: as senhas ficam em "passwd".
+
+# Backend: lê tudo do projeto e republica só as leituras com assinatura válida.
+user backend
+topic read envmon/#
+topic write envmon/+/verified
+topic write envmon/_security/#
+
+# IA: consome só leituras verificadas e publica a pontuação.
+user inference
+topic read envmon/+/verified
+topic write envmon/+/anomaly
+topic write envmon/_inference/status
+
+# IDS: observa o tráfego do projeto e as estatísticas do broker; publica eventos de segurança.
+user ids
+topic read envmon/#
+topic read $SYS/#
+topic write envmon/_ids/#
+
+# Sentinela (observabilidade com IA): publica a saúde do sistema.
+user sentinel
+topic write envmon/_sentinel/#
+
+# Simulador de demonstração (perfil "demo"): pode publicar como qualquer sensor. Não use em produção.
+user simulator
+topic write envmon/+/telemetry
+topic write envmon/+/status
+
+# Sensores: o usuário MQTT é o próprio DEVICE_ID, e cada um só publica no próprio tópico.
+pattern write envmon/%u/telemetry
+pattern write envmon/%u/status

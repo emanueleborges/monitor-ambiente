@@ -9,11 +9,15 @@
 // Broker MQTT (o IP do Raspberry Pi 5 na sua rede)
 #define MQTT_HOST "192.168.1.9"
 #define MQTT_PORT 1883
-#define MQTT_USER ""      // deixe vazio se o broker aceitar conexões anônimas
+#define MQTT_USER ""      // modo seguro: igual ao DEVICE_ID (scripts/setup-mqtt-security.sh imprime estas linhas)
 #define MQTT_PASSWORD ""
 
 // Identificação do nó (use um id por sensor: sala, quarto, laboratorio...)
 #define DEVICE_ID "sala"
+
+// Chave da assinatura HMAC-SHA256 deste sensor (64 caracteres hexadecimais).
+// Gerada por scripts/setup-mqtt-security.sh. Vazia = mensagens sem assinatura.
+#define DEVICE_KEY ""
 
 // Intervalo entre leituras. O modelo de IA foi treinado com 5 s;
 // se mudar aqui, retreine o modelo com dados no novo intervalo.

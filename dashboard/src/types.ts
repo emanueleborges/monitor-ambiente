@@ -1,6 +1,7 @@
 export type Metric = 'temperature' | 'humidity' | 'pressure';
 
 export interface Reading {
+  edge?: EdgeResult;
   deviceId?: string;
   ts: number;
   temperature: number;
@@ -40,6 +41,15 @@ export interface Device {
   latest: Reading | null;
   latestScore: LiveScore | null;
   openAlert: Alert | null;
+  edge?: EdgeResult | null;
+}
+
+/** IA rodando no próprio ESP32 (TinyML) */
+export interface EdgeResult {
+  score: number;
+  anomaly: boolean;
+  worst: string | null;
+  ts: number;
 }
 
 export interface Stats {
@@ -65,3 +75,68 @@ export const METRICS: Record<Metric, { label: string; unit: string; decimals: nu
   humidity: { label: 'Umidade', unit: '%', decimals: 0, color: 'var(--series-2)' },
   pressure: { label: 'Pressão', unit: 'hPa', decimals: 1, color: 'var(--series-3)' },
 };
+
+export interface SecurityEvent {
+  id: number;
+  ts: number;
+  source: 'signature' | 'ids';
+  kind: string;
+  deviceId: string | null;
+  action: 'rejected' | 'allowed' | 'detected';
+  detail: Record<string, unknown> | null;
+}
+
+export interface IdsStatus {
+  online: boolean;
+  state?: 'learning' | 'active';
+  progress?: number;
+  samples?: number;
+  threshold?: number | null;
+  score?: number | null;
+  learnHours?: number;
+}
+
+export interface SecurityOverview {
+  mode: 'off' | 'monitor' | 'enforce';
+  devicesWithKey: string[];
+  ids: IdsStatus | null;
+  hours: number;
+  summary: { source: string; kind: string; action: string; count: number; lastTs: number }[];
+  events: SecurityEvent[];
+}
+
+export interface SentinelMetric {
+  metric: string;
+  label: string;
+  unit: string;
+  value: number | null;
+  normal: [number, number] | null;
+  z: number;
+  state: 'ok' | 'warning' | 'critical' | 'learning' | 'unknown';
+  etaSeconds: number | null;
+}
+
+export interface SentinelStatus {
+  online: boolean;
+  state?: 'learning' | 'active' | 'anomaly';
+  progress?: number;
+  learnHours?: number;
+  score?: number | null;
+  threshold?: number | null;
+  prometheus?: boolean;
+  ts?: number;
+  metrics?: SentinelMetric[];
+}
+
+export interface OpsEvent {
+  id: number;
+  ts: number;
+  kind: string;
+  title: string;
+  detail: { top?: { text: string }[]; hint?: string; etaSeconds?: number } | null;
+}
+
+export interface SystemOverview {
+  sentinel: SentinelStatus | null;
+  events: OpsEvent[];
+}

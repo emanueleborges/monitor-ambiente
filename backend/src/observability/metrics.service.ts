@@ -50,6 +50,50 @@ export class MetricsService {
     registers: [this.registry],
   });
 
+  // ---- Segurança (assinatura das mensagens e IDS) ----
+  readonly securityVerified = new Counter({
+    name: 'envmon_security_verified_total',
+    help: 'Leituras com assinatura HMAC válida e contador novo',
+    labelNames: ['device'] as const,
+    registers: [this.registry],
+  });
+  readonly securityRejected = new Counter({
+    name: 'envmon_security_rejected_total',
+    help: 'Leituras que falharam na verificação, por motivo e ação (rejected = descartada, allowed = modo monitor)',
+    labelNames: ['device', 'reason', 'action'] as const,
+    registers: [this.registry],
+  });
+  readonly securityMode = new Gauge({
+    name: 'envmon_security_signature_mode',
+    help: 'Modo da verificação de assinatura: 0 off, 1 monitor, 2 enforce',
+    registers: [this.registry],
+  });
+  readonly securityKeys = new Gauge({
+    name: 'envmon_security_device_keys',
+    help: 'Sensores com chave de assinatura cadastrada',
+    registers: [this.registry],
+  });
+  readonly idsEvents = new Counter({
+    name: 'envmon_ids_events_received_total',
+    help: 'Detecções do IDS recebidas pelo backend, por tipo',
+    labelNames: ['kind'] as const,
+    registers: [this.registry],
+  });
+
+  readonly edgeScore = new Gauge({
+    name: 'envmon_edge_score',
+    help: 'IA no próprio sensor (TinyML no ESP32): erro de reconstrução / limiar (>= 1 = acima)',
+    labelNames: ['device'] as const,
+    registers: [this.registry],
+  });
+
+  readonly opsEvents = new Counter({
+    name: 'envmon_ops_events_received_total',
+    help: 'Alertas da sentinela (saúde do sistema) recebidos pelo backend, por tipo',
+    labelNames: ['kind'] as const,
+    registers: [this.registry],
+  });
+
   // ---- Domínio: sensores e incidentes ----
   readonly deviceLastSeen = new Gauge({
     name: 'envmon_device_last_seen_timestamp_seconds',
