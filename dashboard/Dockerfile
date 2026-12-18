@@ -1,5 +1,5 @@
 # Painel React servido pelo nginx, que também repassa /api e /socket.io ao backend
-FROM node:22-bookworm-slim AS build
+FROM node:25-bookworm-slim AS build
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --ignore-scripts
