@@ -488,10 +488,6 @@ Ataques disponíveis: `brute`, `storm`, `spoof`, `replay`, `flood`, `newclient` 
 
 Não exponha as portas 80 e 1883 para a internet: a assinatura protege a integridade, mas o MQTT trafega sem TLS (dentro de casa, a ameaça real é outro aparelho na mesma rede).
 
-## Próximos passos
-
-**Feito**
-
 - [x] Notificação no Telegram quando abrir um incidente, com a explicação da IA e os comandos `/status`, `/incidentes` e `/pergunte`
 - [x] Alertmanager para enviar os alertas do Prometheus ao Telegram
 - [x] Assistente com modelo de linguagem local (Ollama) e auditoria de lentidão
@@ -507,7 +503,7 @@ Não exponha as portas 80 e 1883 para a internet: a assinatura protege a integri
 - [x] Painel com uPlot (canvas): pacote 52 % menor que com Recharts
 - [x] Aprendizado contínuo no IDS e na sentinela (desvio estável vira o novo normal)
 
-**Pendente**
+## Próximos passos
 
 - [ ] Mais sensores: CO₂ (SCD40), material particulado (PMS5003)
 - [ ] Rastreamento com OpenTelemetry (backend → IA via MQTT)
