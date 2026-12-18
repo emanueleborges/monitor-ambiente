@@ -16,7 +16,7 @@
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
-#include <mbedtls/md.h>
+#include "hmac_sha256.h"
 
 #if __has_include("config.h")
 #include "config.h"
@@ -65,8 +65,7 @@ static uint32_t nextBootCount() {
 
 static bool hmacHex(const char* data, size_t len, char* outHex /* 65 bytes */) {
   uint8_t mac[32];
-  const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  if (mbedtls_md_hmac(info, deviceKey, deviceKeyLen, (const uint8_t*)data, len, mac) != 0) return false;
+  envmon_hmac_sha256(deviceKey, deviceKeyLen, (const uint8_t*)data, len, mac);
   for (int i = 0; i < 32; i++) sprintf(outHex + 2 * i, "%02x", mac[i]);
   outHex[64] = 0;
   return true;
@@ -184,7 +183,7 @@ void setup() {
   bootCount = nextBootCount();
   deviceKeyLen = parseHexKey(DEVICE_KEY, deviceKey, sizeof(deviceKey));
   if (deviceKeyLen > 0) {
-    Serial.printf("[sig] mensagens assinadas (HMAC-SHA256), boot #%u\n", bootCount);
+    Serial.printf("[sig] mensagens assinadas (HMAC-SHA256), boot #%lu\n", (unsigned long)bootCount);
   } else if (strlen(DEVICE_KEY) > 0) {
     Serial.println("[sig] DEVICE_KEY invalida (esperado: 64 caracteres hexadecimais). Enviando SEM assinatura.");
   } else {
