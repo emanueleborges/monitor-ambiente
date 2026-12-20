@@ -1,0 +1,230 @@
+# env-monitor-ai — tudo roda no Raspberry Pi 5 (Raspberry Pi OS 64-bit)
+#   docker compose pull --ignore-pull-failures && docker compose up -d
+#                                                        baixa as imagens prontas (GHCR) e sobe tudo;
+#                                                        sem internet ou sem imagem, compila no próprio Pi
+#   docker compose up -d --build                        força compilar localmente (depois de mexer no código)
+#   docker compose --profile demo up -d simulator        (opcional) sensores simulados, sem hardware
+#   docker compose --profile observability up -d         (opcional) Prometheus + Grafana (camada 7)
+#   bash scripts/setup-assistant.sh                      (opcional) assistente com modelo de linguagem local
+#   docker compose --profile retrain up -d retrainer      (opcional) retreino automático toda semana
+#   bash scripts/setup-mqtt-security.sh sala              (recomendado) senha no broker + mensagens assinadas
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    # mosquitto.conf = aberto (teste); mosquitto.secure.conf = senha + ACL (scripts/setup-mqtt-security.sh)
+    command: ["mosquitto", "-c", "/mosquitto/config/${MOSQUITTO_CONF:-mosquitto.conf}"]
+    ports:
+      - "1883:1883"            # o ESP32-C3 publica aqui
+    volumes:
+      - ./mosquitto:/mosquitto/config:ro     # configs, acl e passwd (gerado pelo script, fora do git)
+      - mosquitto-data:/mosquitto/data
+      - mosquitto-log:/mosquitto/log         # log de conexões, lido pelo IDS
+
+  inference:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-inference:${IMAGE_TAG:-latest}
+    build: ./ml
+    restart: unless-stopped
+    environment:
+      MQTT_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: inference
+      MQTT_PASSWORD: ${MQTT_INFERENCE_PASSWORD:-}   # vazio = broker aberto (modo de teste)
+      LOG_FORMAT: json           # logs estruturados (uma linha JSON por evento)
+      METRICS_PORT: "9101"       # métricas Prometheus (só na rede interna do Docker)
+      MODEL_DIRS: /models:/app/models   # primeiro o modelo retreinado no Pi; senão, o do repositório
+    volumes:
+      - ./ml/models:/app/models:ro      # modelo que vem no repositório
+      - models-active:/models:ro        # modelo retreinado (troca sozinha, sem reiniciar)
+    depends_on: [mosquitto]
+
+  backend:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-backend:${IMAGE_TAG:-latest}
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      MQTT_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: backend
+      MQTT_PASSWORD: ${MQTT_BACKEND_PASSWORD:-}
+      SIGNATURE_MODE: ${SIGNATURE_MODE:-off}        # off | monitor | enforce (assinatura HMAC dos sensores)
+      DEVICE_KEYS_FILE: /secrets/device-keys.json
+      DB_PATH: /data/envmon.db
+      RETENTION_DAYS: "30"
+      LOG_FORMAT: json
+      RATE_LIMIT_PER_MINUTE: "300"   # por IP, na API REST
+      TZ: ${TZ:-America/Sao_Paulo}   # fuso dos horários citados pelo assistente
+      OLLAMA_URL: http://ollama:11434
+      ASSISTANT_MODEL: ${ASSISTANT_MODEL:-qwen3.5:2b}
+      ASSISTANT_KEEP_ALIVE: ${ASSISTANT_KEEP_ALIVE:--1}
+      ASSISTANT_NUM_CTX: ${ASSISTANT_NUM_CTX:-2048}
+      ASSISTANT_NUM_PREDICT: ${ASSISTANT_NUM_PREDICT:-220}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}     # vazio = Telegram desligado (scripts/setup-telegram.sh)
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      DASHBOARD_URL: ${DASHBOARD_URL:-}
+    volumes:
+      - backend-data:/data
+      - ./secrets:/secrets:ro        # chaves dos sensores (gerado pelo script, fora do git)
+    depends_on: [mosquitto]
+
+  # ---------- Sentinela: IA que vigia a saúde do Pi e dos serviços (observabilidade com IA) ----------
+  sentinel:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-inference:${IMAGE_TAG:-latest}
+    build: ./ml
+    restart: unless-stopped
+    command: ["python", "sentinel.py"]
+    environment:
+      MQTT_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: sentinel
+      MQTT_PASSWORD: ${MQTT_SENTINEL_PASSWORD:-}
+      PROMETHEUS_URL: http://prometheus:9090     # métricas dos serviços (perfil observability)
+      SENTINEL_LEARN_HOURS: ${SENTINEL_LEARN_HOURS:-24}
+      SENTINEL_STATE_DIR: /state
+      LOG_FORMAT: json
+      METRICS_PORT: "9103"
+    volumes:
+      # só leitura: CPU, memória, temperatura e limitações do firmware do próprio Pi
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - ./ml/models:/host/disk:ro               # qualquer pasta do cartão SD serve para medir o espaço livre
+      - sentinel-data:/state
+    depends_on: [mosquitto]
+
+  # ---------- IDS: detector de intrusão do tráfego MQTT ----------
+  ids:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-inference:${IMAGE_TAG:-latest}
+    build: ./ml
+    restart: unless-stopped
+    command: ["python", "ids.py"]
+    environment:
+      MQTT_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: ids
+      MQTT_PASSWORD: ${MQTT_IDS_PASSWORD:-}
+      BROKER_LOG: /mosquitto/log/mosquitto.log
+      IDS_STATE_DIR: /state
+      IDS_LEARN_HOURS: ${IDS_LEARN_HOURS:-24}   # período de aprendizado do tráfego normal
+      LOG_FORMAT: json
+      METRICS_PORT: "9102"
+    volumes:
+      - mosquitto-log:/mosquitto/log:ro
+      - ids-data:/state
+    depends_on: [mosquitto]
+
+  dashboard:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-dashboard:${IMAGE_TAG:-latest}
+    build: ./dashboard
+    restart: unless-stopped
+    ports:
+      - "80:8080"              # abra http://<ip-do-pi> no navegador (o nginx roda sem root na 8080)
+    depends_on: [backend]
+
+  simulator:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-inference:${IMAGE_TAG:-latest}
+    build: ./ml
+    profiles: [demo]
+    command: ["python", "simulate.py", "--mqtt", "mqtt://mosquitto:1883", "--devices", "sala,quarto", "--anomaly-every", "300"]
+    environment:
+      MQTT_USERNAME: simulator
+      MQTT_PASSWORD: ${MQTT_SIMULATOR_PASSWORD:-}
+      DEVICE_KEYS_FILE: /secrets/device-keys.json   # assina como os sensores (se existir)
+    volumes:
+      - ./secrets:/secrets:ro
+    depends_on: [mosquitto]
+
+  # ---------- Retreino automático semanal (perfil opcional) ----------
+  retrainer:
+    image: ghcr.io/${GHCR_REPO:-emanueleborges/monitor-ambiente}-trainer:${IMAGE_TAG:-latest}
+    build:
+      context: ./ml
+      dockerfile: Dockerfile.train
+    profiles: [retrain]
+    restart: unless-stopped
+    environment:
+      API_URL: http://backend:3000
+      MODEL_DIR: /models
+      FALLBACK_MODEL_DIR: /app/models
+      TZ: ${TZ:-America/Sao_Paulo}
+      RETRAIN_WEEKDAY: ${RETRAIN_WEEKDAY:-6}     # 0 = segunda ... 6 = domingo
+      RETRAIN_HOUR: ${RETRAIN_HOUR:-3}
+      RETRAIN_DAYS: ${RETRAIN_DAYS:-14}          # dias de dados usados no treino
+      RETRAIN_MIN_DAYS: ${RETRAIN_MIN_DAYS:-3}   # abaixo disso, espera mais dados
+    volumes:
+      - models-active:/models
+      - ./ml/models:/app/models:ro
+    cpus: "3"            # deixa um núcleo livre para o resto do sistema durante o treino
+    mem_limit: 3g
+    depends_on: [backend]
+
+  # ---------- Assistente com modelo de linguagem local (perfil opcional) ----------
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [assistant]
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"       # modelo sempre na RAM: sem recarregar do cartão SD (~2 GB) a cada pergunta
+      OLLAMA_NUM_PARALLEL: "1"      # a CPU do Pi atende uma pergunta por vez
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - ollama-data:/root/.ollama   # modelos baixados (~1,5–3 GB)
+
+  # ---------- Observabilidade da camada 7 (perfil opcional) ----------
+  prometheus:
+    image: prom/prometheus:v3.13.5         # versão LTS
+    profiles: [observability]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB  # protege o cartão SD
+    ports:
+      - "9090:9090"                        # alertas em http://<ip-do-pi>:9090/alerts
+    volumes:
+      - ./observability/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    depends_on: [backend, inference, alertmanager]
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    profiles: [observability]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports:
+      - "9093:9093"                        # silenciar alertas: http://<ip-do-pi>:9093
+    volumes:
+      - ./observability/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    depends_on: [backend]
+
+  grafana:
+    image: grafana/grafana:13.3.0
+    profiles: [observability]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-troque-esta-senha}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_USERS_DEFAULT_LANGUAGE: pt-BR
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/envmon-l7.json
+    ports:
+      - "3001:3000"                        # http://<ip-do-pi>:3001
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus]
+
+volumes:
+  mosquitto-data:
+  mosquitto-log:
+  ids-data:
+  sentinel-data:
+  backend-data:
+  prometheus-data:
+  grafana-data:
+  ollama-data:
+  alertmanager-data:
+  models-active:        # modelo retreinado com os dados do seu ambiente (fica fora do git)
